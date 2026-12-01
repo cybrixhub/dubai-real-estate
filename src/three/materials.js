@@ -91,7 +91,7 @@ totalEmissiveRadiance += vec3(1.0, 0.7, 0.4) * fW * fSide * fAA * step(0.8, fRnd
 /* -------------------------------------------------------------------------- */
 export function canvasTexture(w, h, draw, { repeat = [1, 1], srgb = true, aniso = 8 } = {}) {
   const c = makeCanvas(w, h)
-  draw(c.getContext('2d'), w, h)
+  draw(c.getContext('2d', { willReadFrequently: true }), w, h) // noise() reads pixels back: keep the canvas on the CPU
   const t = new THREE.CanvasTexture(c)
   t.wrapS = t.wrapT = THREE.RepeatWrapping
   t.repeat.set(repeat[0], repeat[1])

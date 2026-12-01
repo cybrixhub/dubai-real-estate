@@ -51,7 +51,7 @@ export default function Hero() {
     const t = setTimeout(() => {
       const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 1))
       idleId = idle(() => setMount3D(true), { timeout: 700 })
-    }, prefersReducedMotion ? 0 : 1400)
+    }, prefersReducedMotion ? 0 : 650)
     return () => {
       clearTimeout(t)
       window.cancelIdleCallback?.(idleId)
@@ -81,7 +81,7 @@ export default function Hero() {
             start: 'top top',
             end: '+=340%',
             pin: true,
-            scrub: 0.6,
+            scrub: 0.25, // Lenis already smooths the wheel; a long scrub stacks a third lag layer on top
             anticipatePin: 1,
             onUpdate: (self) => (heroState.progress = self.progress),
           },
@@ -185,7 +185,7 @@ export default function Hero() {
             for architecture that will still matter in fifty years.
           </p>
           <div className="hero-actions hero-anim">
-            <a href="#residences" className="btn" onClick={(e) => (e.preventDefault(), scrollToTarget('#residences'))}>
+            <a href="#explore" className="btn" onClick={(e) => (e.preventDefault(), scrollToTarget('#explore'))}>
               Explore residences <span className="arrow" />
             </a>
             <a href="#contact" className="btn btn--ghost" onClick={(e) => (e.preventDefault(), scrollToTarget('#contact'))}>

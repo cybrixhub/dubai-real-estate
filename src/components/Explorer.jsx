@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TOWER, apartments, aptById, tierOf, unitNo } from '../explorer/data.js'
 import { tier, isTouch } from '../lib/device.js'
+import { useInView } from '../lib/hooks.js'
 import { scrollToY, lockScroll } from '../lib/scroll.js'
 import '../explorer/explorer.css'
 
@@ -78,7 +79,9 @@ export default function Explorer() {
   const scene = useRef(null)
   const railFill = useRef(null)
   const railPct = useRef(null)
-  const [launched, setLaunched] = useState(false) // the 3D scene is only mounted after Explore Building
+  const [launched, setLaunched] = useState(false) // Explore Building pressed
+  const [warm, setWarm] = useState(false) // desktop: scene pre-built (hidden) while the visitor approaches the section
+  const [nearRef, near] = useInView('150% 0px', true)
   const [ready, setReady] = useState(false)
   const [progress, setProgress] = useState({ p: 0, label: 'Preparing the skyline' })
   const [ui, setUi] = useState({ level: 1, floor: 28, selected: false, aptId: null, roomId: null, mode: 'showcase', plate: 'idle' })
@@ -93,6 +96,8 @@ export default function Explorer() {
   const [playing, setPlaying] = useState(false)
   const [autoDone, setAutoDone] = useState(false)
   const [full, setFull] = useState(false)
+  const [sheet, setSheet] = useState(false) // mobile info sheet: collapsed (name, area, short text) / expanded
+  const roomsNav = useRef(null)
   const tourInfo = useRef({ total: 100, tStart: 0 })
   const auto = useRef({ t: 0, playing: false, raf: 0, last: 0 })
   const scrolled = useRef(0) // scrub progress 0..1 (wheel / swipe)
@@ -298,6 +303,11 @@ export default function Explorer() {
     else if (l === 2) api.goL2(ui.floor)
     else api.goL3(ui.aptId || hoverApt || 'D', ui.roomId || 'living')
   }
+  // keep the active room chip in view in the horizontally scrolling room bar
+  useEffect(() => {
+    const el = roomsNav.current?.querySelector('.is-active')
+    el?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: 'smooth' })
+  }, [ui.roomId, ui.level])
   const stepRoom = (d) => {
     const i = rooms.findIndex((r) => r.id === ui.roomId)
     scene.current?.goRoom(rooms[(i + d + rooms.length) % rooms.length].id)
@@ -306,13 +316,30 @@ export default function Explorer() {
 
   /* ------------------------- showcase ⇄ explore (always user-initiated) ------------------------- */
   const prefetch = () => import('../explorer/ExplorerScene.jsx')
+  // Approaching the section: desktops build + compile the scene now (hidden, not rendering) so the button opens it instantly;
+  // phones only download the code (no GPU work until Explore Building).
+  useEffect(() => {
+    if (!near || tier === 0) return
+    if (tier !== 2) {
+      prefetch()
+      return
+    }
+    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 200))
+    const id = idle(() => setWarm(true), { timeout: 2500 })
+    return () => window.cancelIdleCallback?.(id)
+  }, [near])
   const enterExperience = () => {
     expRef.current = 'active'
     scrolled.current = 0
-    setLaunched(true)
     setExp('active')
     lockScroll(true)
-    if (ready) scene.current?.showcase(false)
+    if (launched || warm) {
+      setLaunched(true)
+      if (ready) scene.current?.showcase(false)
+    } else {
+      // let the overlay (poster + progress) paint before the heavy scene starts building
+      requestAnimationFrame(() => requestAnimationFrame(() => setLaunched(true)))
+    }
   }
   const exitExperience = useCallback(() => {
     stopLoop()
@@ -333,6 +360,13 @@ export default function Explorer() {
     api?.showcase(true)
   }, [tourT])
   useEffect(() => () => lockScroll(false), [])
+  // The tower stays mounted (small) so re-entry is instant; the heavy furnished floor plate is
+  // released a while after the visitor leaves and rebuilt only if a floor is opened again.
+  useEffect(() => {
+    if (exp !== 'showcase' || !launched) return
+    const id = setTimeout(() => scene.current?.releasePlate?.(), 45000)
+    return () => clearTimeout(id)
+  }, [exp, launched])
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape' || document.fullscreenElement || !visible) return
@@ -365,7 +399,7 @@ export default function Explorer() {
   }, [])
   const onTour = useCallback(({ stop }) => setCaption(stop), [])
   const dive = ui.mode === 'tour'
-  const loading = tier > 0 && (!ready || (ui.plate === 'building' && progress.p < 1))
+  const loading = tier > 0 && exp === 'active' && (!ready || (ui.plate === 'building' && progress.p < 1))
   const levelLabel = ['', 'Tower', 'Floor', 'Residence'][ui.level]
   const hint = dive
     ? isTouch ? 'Scroll to move through the residence' : 'Scroll to move through the residence'
@@ -373,7 +407,7 @@ export default function Explorer() {
   const capRoom = caption?.room && apt ? apt.rooms.find((r) => r.id === caption.room) : null
 
   return (
-    <section id="explore" className={`xp is-${exp}`} ref={root} aria-label="Residence explorer">
+    <section id="explore" className={`xp is-${exp}`} ref={(el) => ((root.current = el), (nearRef.current = el))} aria-label="Residence explorer">
       <div className="xp-split">
         <div className="xp-copy">
           <span className="eyebrow">The Aurelle Gold · Downtown Dubai</span>
@@ -426,14 +460,15 @@ export default function Explorer() {
         <div className="xp-poster" aria-hidden="false">
           <picture>
             <source media="(max-width: 820px)" srcSet="/explorer-tower-m.webp" />
-            <img src="/explorer-tower.webp" alt="The Aurelle Gold — a forty-floor gold-finned residential tower in Downtown Dubai" decoding="async" fetchpriority="high" />
+            <img src="/explorer-tower.webp" alt="The Aurelle Gold — a forty-floor gold-finned residential tower in Downtown Dubai" decoding="async" loading="lazy" />
           </picture>
         </div>
       </div>
 
-      {launched && tier > 0 && (
-        <div className={`xp-stage ${exp === 'active' ? 'is-live' : 'is-off'} ${full ? 'is-full' : ''} ${dive ? 'is-tour' : ''}`} ref={stage}>
+      {(exp === 'active' || launched || warm) && tier > 0 && (
+        <div className={`xp-stage ${exp === 'active' ? 'is-live' : 'is-warm'} ${full ? 'is-full' : ''} ${dive ? 'is-tour' : ''}`} ref={stage}>
           <img className={`xp-stage-poster ${ready ? 'is-gone' : ''}`} src="/explorer-tower.webp" alt="" />
+          {(launched || warm) && (
           <Suspense fallback={null}>
               <ExplorerScene
                 ref={scene}
@@ -447,6 +482,7 @@ export default function Explorer() {
                 onHoverApt={setHoverApt}
               />
           </Suspense>
+          )}
 
           {loading && (
             <div className="xp-loading" role="status" aria-live="polite">
@@ -462,7 +498,7 @@ export default function Explorer() {
               {/* ---------------------------- exploring UI ---------------------------- */}
               <div className={`xp-ui ${xp === 'explore' ? '' : 'is-hidden'}`}>
                 <button className="xp-exit" onClick={exitExperience} aria-label="Exit experience">
-                  <span aria-hidden="true">✕</span> Exit
+                  <span aria-hidden="true">✕</span> <span className="xp-txt">Exit</span>
                 </button>
                 <Elevator floor={ui.floor} selected={ui.selected} onCommit={commitFloor} disabled={xp !== 'explore'} />
 
@@ -476,7 +512,9 @@ export default function Explorer() {
                 </div>
 
                 <button className="btn xp-start" onClick={() => startAuto(true)}>
-                  Guided tour <span className="arrow" />
+                  <span className="xp-long">Guided tour</span>
+                  <span className="xp-short" aria-hidden="true">▶ Tour</span>
+                  <span className="arrow" />
                 </button>
 
                 {/* context card */}
@@ -537,13 +575,38 @@ export default function Explorer() {
                   </div>
                 )}
                 {ui.level === 3 && apt && room && (
-                  <div className="xp-card xp-room glass" key={`r-${apt.id}-${room.id}`}>
+                  <div className={`xp-card xp-room xp-sheet glass ${sheet ? 'is-open' : ''}`} key={`r-${apt.id}-${room.id}`}>
+                    <button className="xp-grab" onClick={() => setSheet((v) => !v)} aria-expanded={sheet} aria-label={sheet ? 'Collapse details' : 'Expand details'}>
+                      <i />
+                    </button>
                     <span className="eyebrow">
                       Residence {unitNo(ui.floor, apt.id)} · {apt.name}
                     </span>
-                    <h3>{room.name}</h3>
-                    <div className="xp-area">{room.area} m²</div>
-                    <p>{room.desc}</p>
+                    <div className="xp-room-head">
+                      <h3>{room.name}</h3>
+                      <div className="xp-area">{room.area} m²</div>
+                    </div>
+                    <p className="xp-desc">{room.desc}</p>
+                    <div className="xp-more">
+                      <div className="xp-more-in">
+                        <dl className="xp-facts-m">
+                          <div>
+                            <dt>Type</dt>
+                            <dd>{apt.type}</dd>
+                          </div>
+                          <div>
+                            <dt>Interior</dt>
+                            <dd>{apt.interior} m²</dd>
+                          </div>
+                          <div>
+                            <dt>Balcony</dt>
+                            <dd>{apt.balconyArea} m²</dd>
+                          </div>
+                          <div>
+                            <dt>View</dt>
+                            <dd>{apt.view}</dd>
+                          </div>
+                        </dl>
                     <div className="xp-room-nav">
                       <button className="icon-btn" onClick={() => stepRoom(-1)} aria-label="Previous room">
                         ‹
@@ -555,12 +618,14 @@ export default function Explorer() {
                         ›
                       </button>
                     </div>
+                      </div>
+                    </div>
                   </div>
                 )}
 
                 {/* room navigation */}
                 {ui.level === 3 && apt && (
-                  <nav className="xp-rooms glass" aria-label="Rooms">
+                  <nav className="xp-rooms glass" aria-label="Rooms" ref={roomsNav}>
                     {rooms.map((r) => (
                       <button key={r.id} className={ui.roomId === r.id ? 'is-active' : ''} aria-pressed={ui.roomId === r.id} onClick={() => scene.current?.goRoom(r.id)}>
                         {r.nav}
@@ -599,8 +664,9 @@ export default function Explorer() {
                   <button onClick={() => scene.current?.zoom(1.28)} aria-label="Zoom out" title="Zoom out">
                     −
                   </button>
-                  <button onClick={() => scene.current?.reset()} title="Reset camera">
-                    Reset
+                  <button className="xp-reset" onClick={() => scene.current?.reset()} title="Reset camera" aria-label="Reset camera">
+                    <span className="xp-ic" aria-hidden="true">↺</span>
+                    <span className="xp-txt">Reset</span>
                   </button>
                   <button onClick={toggleFull} aria-pressed={full} title="Fullscreen">
                     {full ? 'Exit' : 'Full screen'}

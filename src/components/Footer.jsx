@@ -20,15 +20,12 @@ export default function Footer() {
           <div>
             <h5>Explore</h5>
             <ul>
-              <li><a href="#residences" onClick={go('#residences')}>Residences</a></li>
-              <li><a href="#locations" onClick={go('#locations')}>Locations</a></li>
-              <li><a href="#projects" onClick={go('#projects')}>Projects</a></li>
+              <li><a href="#explore" onClick={go('#explore')}>Residences</a></li>
             </ul>
           </div>
           <div>
             <h5>Company</h5>
             <ul>
-              <li><a href="#about" onClick={go('#about')}>About</a></li>
               <li><a href="#why-dubai" onClick={go('#why-dubai')}>Why Dubai</a></li>
               <li><a href="#contact" onClick={go('#contact')}>Contact</a></li>
             </ul>

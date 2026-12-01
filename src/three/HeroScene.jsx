@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { tuneRenderer } from '../lib/gpu.js'
 import * as THREE from 'three'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { MeshReflectorMaterial, PerformanceMonitor } from '@react-three/drei'
@@ -10,7 +11,7 @@ import { buildPark, treeGeometry } from './park.js'
 import { buildInterior, INTERIOR_MATERIALS } from './interior.js'
 import { materials } from './materials.js'
 import { skyEquirect } from './sky.js'
-import { warmRender } from './warmup.js'
+import { precompile, warmRender } from './warmup.js'
 import { mulberry32 } from '../lib/hooks.js'
 import { trustworthySample } from '../lib/quality.js'
 import { tier, prefersReducedMotion } from '../lib/device.js'
@@ -504,7 +505,7 @@ function CameraRig({ started, interior }) {
       look.copy(target)
       first.current = false
     }
-    const k = Math.min(1, dt * 6)
+    const k = 1 - Math.exp(-dt * 10) // frame-rate independent follow (was dt*6 on top of scrub 0.6)
     camera.position.lerp(desired, k)
     look.lerp(target, k)
     camera.lookAt(look)
@@ -584,7 +585,7 @@ function useInterior(started) {
         await slice()
         if (!alive) return
         try {
-          await gl.compileAsync(scene, camera)
+          await precompile(gl, scene, camera, { alive: () => alive })
           if (!alive) return
           await slice()
           if (!alive) return
@@ -670,8 +671,8 @@ function Warmup({ onDone }) {
     let alive = true
     const id = requestAnimationFrame(async () => {
       try {
-        // 1) link all on-screen programs off the main thread
-        await gl.compileAsync(scene, camera)
+        // 1) link every variant (canvas + reflection pass) on the driver's threads; the page stays responsive
+        await precompile(gl, scene, camera, { offscreen: true, alive: () => alive })
         if (!alive) return
         // 2) one real render into a tiny offscreen target: builds the (static) shadow map and the
         //    render-target shader variants used by the water reflection, in its own task
@@ -738,7 +739,16 @@ const LEVELS = tier === 2 ? [{ dpr: 1, reflect: false }, { dpr: 1.25, reflect: t
 // Desktop never drops below the reflective-water look; only resolution adapts.
 const MIN_LEVEL = tier === 2 ? 1 : 0
 
+// The scene is built one group per task, so the page can scroll and animate between them.
+const STAGES = 6
+
 export default function HeroScene({ active = true, onReady }) {
+  const [stage, setStage] = useState(0)
+  useEffect(() => {
+    if (stage >= STAGES) return
+    const t = setTimeout(() => setStage(stage + 1), 24)
+    return () => clearTimeout(t)
+  }, [stage])
   const [compiled, setCompiled] = useState(false)
   const [level, setLevel] = useState(tier === 2 ? 2 : 1)
   const onCompiled = useCallback(() => setCompiled(true), [])
@@ -749,9 +759,10 @@ export default function HeroScene({ active = true, onReady }) {
       className="hero-canvas"
       frameloop={active && compiled ? 'always' : 'never'}
       dpr={dpr}
-      shadows={tier === 2}
+      shadows={tier === 2 ? 'percentage' : false} // PCF: r187 silently downgrades the default PCFSoft on first use and recompiles every shader
       camera={{ fov: 32, near: 1, far: 9000, position: [300, 160, 400] }}
       gl={{ antialias: true, powerPreference: 'high-performance', toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
+      onCreated={({ gl }) => tuneRenderer(gl)}
     >
       <PerformanceMonitor
         flipflops={3}
@@ -761,14 +772,14 @@ export default function HeroScene({ active = true, onReady }) {
       />
       <Atmosphere />
       <Lights />
-      <City />
-      <Spire />
-      <District />
-      <GoldSite />
-      <PalmIsland />
-      <Ground reflect={q.reflect} />
+      {stage > 0 && <City />}
+      {stage > 1 && <Spire />}
+      {stage > 1 && <District />}
+      {stage > 2 && <GoldSite />}
+      {stage > 3 && <PalmIsland />}
+      {stage > 4 && <Ground reflect={q.reflect} />}
       <Journey started={compiled} />
-      {!compiled && <Warmup onDone={onCompiled} />}
+      {stage >= STAGES && !compiled && <Warmup onDone={onCompiled} />}
       {compiled && <ReadySignal onReady={onReady} />}
     </Canvas>
   )

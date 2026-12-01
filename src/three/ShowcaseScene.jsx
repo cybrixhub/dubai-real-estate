@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { tuneRenderer } from '../lib/gpu.js'
 import * as THREE from 'three'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls, PerformanceMonitor } from '@react-three/drei'
@@ -262,10 +263,11 @@ export default function ShowcaseScene({ active, floor, running = true, onReady, 
     <Canvas
       frameloop={running && shown ? 'always' : 'never'}
       dpr={dpr}
-      shadows
+      shadows="percentage" // see HeroScene: avoids compiling every shader twice
       camera={{ fov: 30, near: 0.5, far: 600, position: [40, 30, 60] }}
       gl={{ antialias: true, alpha: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.0 }}
       style={{ opacity: shown ? 1 : 0, transition: 'opacity 1s ease' }}
+      onCreated={({ gl }) => tuneRenderer(gl)}
     >
       <PerformanceMonitor
         flipflops={3}

@@ -2,11 +2,8 @@ import { useEffect, useState } from 'react'
 import { scrollToTarget, lockScroll } from '../lib/scroll.js'
 
 const links = [
-  ['Residences', '#residences'],
-  ['Locations', '#locations'],
-  ['Projects', '#projects'],
+  ['Residences', '#explore'],
   ['Why Dubai', '#why-dubai'],
-  ['About', '#about'],
 ]
 
 export function Brand() {

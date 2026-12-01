@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
+import { tuneRenderer } from '../lib/gpu.js'
 import * as THREE from 'three'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls, PerformanceMonitor } from '@react-three/drei'
@@ -12,8 +13,8 @@ import { buildTour } from './tour.js'
 import { disposeTree } from './merge.js'
 import { setFurnitureDetail } from './furniture.js'
 import { skyEquirect, sunDirection } from '../three/sky.js'
-import { warmRender } from '../three/warmup.js'
-import { tier } from '../lib/device.js'
+import { precompile, warmRender } from '../three/warmup.js'
+import { tier, weakGPU } from '../lib/device.js'
 
 const idle = (cb, t = 900) => (window.requestIdleCallback ? window.requestIdleCallback(cb, { timeout: t }) : setTimeout(cb, 16))
 const slice = () => new Promise((r) => idle(r))
@@ -266,6 +267,19 @@ const World = forwardRef(function World({ P }, ref) {
     return { pos: eye, look, ctrlTarget, fov: rv.fov || 64, view: { isolate: 1, lift: 1 } }
   }
 
+  /** Frees the heavy floor plate (furnished apartments: ~85% of the GPU geometry) while the tower itself stays ready. */
+  const releasePlate = () => {
+    if (S.plate !== 'ready' || S.mode !== 'showcase' || !W.plate) return false
+    disposeTree(W.plate.group)
+    W.plate = null
+    S.plate = 'idle'
+    S.plateWait = null
+    S.selected = false
+    emit()
+    invalidate()
+    return true
+  }
+
   /* --------------------------------- progressive plate --------------------------------- */
   const ensurePlate = () => {
     if (S.plate === 'ready') return Promise.resolve()
@@ -297,7 +311,7 @@ const World = forwardRef(function World({ P }, ref) {
       plate.group.visible = true
       plate.ceiling.visible = true
       try {
-        await gl.compileAsync(scene, camera)
+        await precompile(gl, scene, camera)
         warmRender(gl, scene, camera, { screen: true })
       } catch {
         /* compile on first use */
@@ -530,6 +544,7 @@ const World = forwardRef(function World({ P }, ref) {
       backOut: () => (S.level === 3 ? goL2(S.floor) : S.level === 2 ? goL1() : null),
       showcase,
       overview,
+      releasePlate,
       beginTour,
       setTour,
       endTour,
@@ -590,7 +605,7 @@ const World = forwardRef(function World({ P }, ref) {
       await slice()
       if (!alive) return
       try {
-        await gl.compileAsync(scene, camera)
+        await precompile(gl, scene, camera)
         if (alive) warmRender(gl, scene, camera, { screen: true })
       } catch {
         /* first frame compiles */
@@ -639,7 +654,7 @@ const World = forwardRef(function World({ P }, ref) {
     // floor view: slide the plan left so it sits between the elevator rail and the info card
     const portrait = size.width <= 820
     const wantOff = S.level === 2 && S.mode === 'explore' && S.view.isolate > 0.5 && !portrait ? 0.07 : 0
-    const wantY = portrait && S.mode === 'explore' && S.level < 3 ? (S.level === 1 ? 0.025 : 0.13) : 0
+    const wantY = portrait && S.mode === 'explore' ? (S.level === 1 ? 0.05 : S.level === 2 ? 0.06 : 0.03) : 0
     if (Math.abs(S.xoff - wantOff) > 0.0004 || Math.abs(S.yoff - wantY) > 0.0004) {
       S.xoff += (wantOff - S.xoff) * (1 - Math.exp(-dt * 4))
       S.yoff += (wantY - S.yoff) * (1 - Math.exp(-dt * 4))
@@ -885,9 +900,10 @@ const ExplorerScene = forwardRef(function ExplorerScene({ running, interactiveRe
     <Canvas
       frameloop={running ? 'demand' : 'never'}
       dpr={tier === 2 ? [1, 1.25] : [1, 1.15]}
-      shadows
+      shadows="percentage" // see HeroScene: avoids compiling every shader twice
       camera={{ fov: 34, near: 1, far: 9000, position: [180, 90, 260] }}
-      gl={{ antialias: true, powerPreference: 'high-performance', toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
+      gl={{ antialias: !weakGPU, powerPreference: 'high-performance', toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
+      onCreated={({ gl }) => tuneRenderer(gl)}
     >
       <Adaptive />
       <Sky />
