@@ -15,9 +15,10 @@ import { setFurnitureDetail } from './furniture.js'
 import { skyEquirect, sunDirection } from '../three/sky.js'
 import { precompile, warmRender } from '../three/warmup.js'
 import { tier, weakGPU } from '../lib/device.js'
+import { boot, report } from '../lib/boot.js'
 
 const idle = (cb, t = 900) => (window.requestIdleCallback ? window.requestIdleCallback(cb, { timeout: t }) : setTimeout(cb, 16))
-const slice = () => new Promise((r) => idle(r))
+const slice = () => (boot.revealed ? new Promise((r) => idle(r)) : new Promise((r) => setTimeout(r, 0)))
 const SUN = sunDirection(0.85, 0.33) // golden afternoon over the Gulf (south-west)
 const smooth = THREE.MathUtils.smoothstep
 const clamp = THREE.MathUtils.clamp
@@ -629,7 +630,10 @@ const World = forwardRef(function World({ P }, ref) {
       P.current.onReady?.()
       emit()
       invalidate()
-    })().catch((e) => console.error('[residence explorer] boot failed', e))
+    })().catch((e) => {
+      console.error('[residence explorer] boot failed', e)
+      report('explorer')
+    })
     return () => {
       alive = false
       S.tl?.kill()

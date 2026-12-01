@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import adminServer from './admin/server/vite-plugin.js'
 
 // three.js / R3F are only reached through dynamic import() (hero, showcase,
 // snapshot renderer), so they stay out of the critical path automatically.
@@ -34,9 +35,12 @@ function preloadHeroChunks() {
 }
 
 export default defineConfig({
-  plugins: [react(), preloadHeroChunks()],
-  server: { port: 5173 },
+  // the public website only; the panel has its own build (admin/vite.config.js)
+  plugins: [react(), preloadHeroChunks(), adminServer()],
+  server: { port: 5173, fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/admin/data/**'] }, watch: { ignored: ['**/admin/data/**', '**/admin/.env'] } },
   worker: { format: 'es' }, // snapshot renderer worker (OffscreenCanvas)
+  // found at start-up, so the first floor plan read in the admin panel does not reload the page (dev only)
+  optimizeDeps: { entries: ['index.html', 'admin/index.html'], include: ['tesseract.js', 'pdfjs-dist'] },
   build: {
     target: 'es2020',
     chunkSizeWarningLimit: 900,

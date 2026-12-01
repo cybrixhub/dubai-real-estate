@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react'
+import { content } from '../content/index.js'
 import { scrollToTarget, lockScroll } from '../lib/scroll.js'
 
-const links = [
-  ['Residences', '#explore'],
-  ['Why Dubai', '#why-dubai'],
+const links = () => [
+  [content.brand.navResidences, '#explore'],
+  [content.brand.navWhy, '#why-dubai'],
 ]
 
 export function Brand() {
   return (
     <span className="brand">
-      <span className="brand-mark">AURELLE</span>
-      <span className="brand-sub">Dubai Residences</span>
+      <span className="brand-mark">{content.brand.name}</span>
+      <span className="brand-sub">{content.brand.tagline}</span>
     </span>
   )
 }
@@ -47,7 +48,7 @@ export default function Nav() {
         </a>
         <nav aria-label="Primary">
           <ul className="nav-links">
-            {links.map(([label, href]) => (
+            {links().map(([label, href]) => (
               <li key={href}>
                 <a href={href} onClick={(e) => go(e, href)}>
                   {label}
@@ -57,7 +58,7 @@ export default function Nav() {
           </ul>
         </nav>
         <a href="#contact" className="btn nav-cta" onClick={(e) => go(e, '#contact')}>
-          Private viewing
+          {content.brand.navCta}
         </a>
         <button className="nav-burger" aria-label={open ? 'Close menu' : 'Open menu'} aria-expanded={open} onClick={() => setOpen(!open)}>
           <span />
@@ -65,7 +66,7 @@ export default function Nav() {
         </button>
       </header>
       <div className={`mobile-menu ${open ? 'is-open' : ''}`} aria-hidden={!open}>
-        {[...links, ['Contact', '#contact']].map(([label, href]) => (
+        {[...links(), ['Contact', '#contact']].map(([label, href]) => (
           <a key={href} href={href} onClick={(e) => go(e, href)} tabIndex={open ? 0 : -1}>
             {label}
           </a>

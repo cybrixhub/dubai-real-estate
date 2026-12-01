@@ -1438,3 +1438,16 @@
     animation: none;
   }
 }
+
+/* single showcase button */
+@media (max-width: 820px) {
+  .xp-cta {
+    grid-template-columns: 1fr;
+  }
+}
+/* the reset glyph belongs to the compact mobile toolbar only */
+@media (min-width: 821px) {
+  .xp-reset .xp-ic {
+    display: none;
+  }
+}

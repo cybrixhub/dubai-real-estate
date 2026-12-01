@@ -1,3 +1,4 @@
+import { content } from '../content/index.js'
 import { Brand } from './Nav.jsx'
 import { scrollToTarget } from '../lib/scroll.js'
 
@@ -7,6 +8,8 @@ const go = (href) => (e) => {
 }
 
 export default function Footer() {
+  const c = content.footer
+  const { phone } = content.contact
   return (
     <footer className="footer">
       <div className="container">
@@ -14,36 +17,36 @@ export default function Footer() {
           <div>
             <Brand />
             <p style={{ maxWidth: '22em', marginTop: 20, fontSize: '0.9rem' }}>
-              Private real estate advisory for Dubai’s most exceptional residences.
+              {c.text}
             </p>
           </div>
           <div>
             <h5>Explore</h5>
             <ul>
-              <li><a href="#explore" onClick={go('#explore')}>Residences</a></li>
+              <li><a href="#explore" onClick={go('#explore')}>{content.brand.navResidences}</a></li>
             </ul>
           </div>
           <div>
             <h5>Company</h5>
             <ul>
-              <li><a href="#why-dubai" onClick={go('#why-dubai')}>Why Dubai</a></li>
+              <li><a href="#why-dubai" onClick={go('#why-dubai')}>{content.brand.navWhy}</a></li>
               <li><a href="#contact" onClick={go('#contact')}>Contact</a></li>
             </ul>
           </div>
           <div>
             <h5>Visit</h5>
             <ul>
-              <li>Gate Avenue, DIFC</li>
-              <li>Sun – Thu · 9:00 – 19:00</li>
-              <li><a href="tel:+97140000000">+971 4 000 0000</a></li>
+              <li>{c.address}</li>
+              <li>{c.hours}</li>
+              <li><a href={`tel:${phone.replace(/[^+\d]/g, '')}`}>{phone}</a></li>
             </ul>
           </div>
         </div>
         <div className="footer-bottom">
-          <span>© {new Date().getFullYear()} Aurelle Real Estate. All rights reserved.</span>
-          <span>Imagery rendered in real time from architectural models.</span>
+          <span>© {new Date().getFullYear()} {c.copyright}</span>
+          <span>{c.note}</span>
         </div>
-        <div className="footer-word" aria-hidden="true">AURELLE</div>
+        <div className="footer-word" aria-hidden="true">{content.brand.name}</div>
       </div>
     </footer>
   )

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="is-loading">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -14,9 +14,37 @@
     <style>
       html, body { margin: 0; background: #f7f4ed; }
       #root:empty { min-height: 100vh; background: linear-gradient(180deg, #b9c8cd 0%, #dcd9cf 42%, #f0dfc6 64%, #f7f4ed 100%); }
+      #preloader { --p: 0; position: fixed; inset: 0; z-index: 9999; display: grid; place-content: center; justify-items: center; gap: 22px; background: #f7f4ed; color: #303638; touch-action: none; transition: opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s 0.8s; }
+      #preloader.is-done { opacity: 0; visibility: hidden; pointer-events: none; }
+      #preloader .pl-brand { font: 400 clamp(30px, 6vw, 54px)/1 'Cormorant Garamond', Georgia, serif; letter-spacing: 0.34em; margin-right: -0.34em; }
+      #preloader .pl-sub { font: 400 10px/1 'Manrope Variable', system-ui, sans-serif; letter-spacing: 0.32em; margin-right: -0.32em; text-transform: uppercase; opacity: 0.6; }
+      #preloader .pl-bar { position: relative; width: min(240px, 56vw); height: 1px; margin-top: 14px; background: rgba(48, 54, 56, 0.16); overflow: hidden; }
+      #preloader .pl-bar b { position: absolute; inset: 0; background: #b08d57; transform: scaleX(var(--p)); transform-origin: left; transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1); }
+      #preloader .pl-bar::after { content: ''; position: absolute; inset: 0; width: 35%; background: linear-gradient(90deg, transparent, rgba(176, 141, 87, 0.75), transparent); animation: pl-run 1.4s ease-in-out infinite; }
+      #preloader .pl-pct { font: 400 11px/1 'Manrope Variable', system-ui, sans-serif; letter-spacing: 0.2em; opacity: 0.6; font-variant-numeric: tabular-nums; }
+      @keyframes pl-run { from { transform: translateX(-110%); } to { transform: translateX(300%); } }
+      @media (prefers-reduced-motion: reduce) { #preloader .pl-bar::after { animation: none; } }
     </style>
+    <noscript><style>#preloader { display: none; }</style></noscript>
   </head>
   <body>
+    <div id="preloader" role="status" aria-label="Loading Aurelle">
+      <div class="pl-brand">AURELLE</div>
+      <div class="pl-sub">Dubai Residences</div>
+      <div class="pl-bar"><b></b></div>
+      <div class="pl-pct"><span data-pct>0</span>%</div>
+    </div>
+    <script>
+      // Nothing scrolls behind the curtain; if the app never starts (blocked script, very old browser) it opens by itself.
+      (function () {
+        var d = document, p = d.getElementById('preloader'), on = function () { return d.documentElement.classList.contains('is-loading') }
+        var stop = function (e) { if (on()) e.preventDefault() }
+        addEventListener('wheel', stop, { passive: false })
+        addEventListener('touchmove', stop, { passive: false })
+        addEventListener('keydown', function (e) { if (on() && /^( |Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(e.key)) e.preventDefault() })
+        setTimeout(function () { if (on()) { d.documentElement.classList.remove('is-loading'); p && p.classList.add('is-done') } }, 40000)
+      })()
+    </script>
     <div id="root"></div>
     <noscript>
       <p style="font-family: Georgia, serif; padding: 40px; color: #303638">

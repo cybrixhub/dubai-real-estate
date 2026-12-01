@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { content } from '../content/index.js'
 import { gsap } from '../lib/scroll.js'
 
-const BUDGETS = ['< AED 3M', 'AED 3–10M', 'AED 10–25M', 'AED 25M +']
-const INTERESTS = ['Buying a home', 'Investment portfolio', 'Off-plan release', 'Golden Visa property', 'Selling with Aurelle']
-
-const empty = { name: '', email: '', phone: '', interest: INTERESTS[0], message: '', budget: BUDGETS[1] }
+const blank = (c) => ({ name: '', email: '', phone: '', interest: c.interests[0], message: '', budget: c.budgets[1] || c.budgets[0] })
 
 function validate(v) {
   const e = {}
@@ -15,7 +13,8 @@ function validate(v) {
 }
 
 export default function Contact({ enquiry }) {
-  const [v, setV] = useState(empty)
+  const c = content.contact
+  const [v, setV] = useState(() => blank(c))
   const [errors, setErrors] = useState({})
   const [status, setStatus] = useState('idle') // idle | sending | sent
   const root = useRef(null)
@@ -61,26 +60,25 @@ export default function Contact({ enquiry }) {
     <section id="contact" className="section contact" ref={root} aria-label="Contact">
       <div className="container contact-grid">
         <div className="contact-info">
-          <span className="eyebrow">Private consultation</span>
+          <span className="eyebrow">{c.eyebrow}</span>
           <h2 className="display h2">
-            Let’s find <em>your address</em>
+            {c.title} <em>{c.titleEm}</em>
           </h2>
           <p className="lead">
-            Tell us how you’d like to live. An advisor will reply within one business day with a private shortlist — and arrange viewings in
-            person or by live video.
+            {c.text}
           </p>
           <div className="contact-list">
             <div>
               <span>Gallery</span>
-              <p>Gate Avenue, DIFC · Dubai, UAE</p>
+              <p>{c.address}</p>
             </div>
             <div>
               <span>Call</span>
-              <a href="tel:+97140000000">+971 4 000 0000</a>
+              <a href={`tel:${c.phone.replace(/[^+\d]/g, '')}`}>{c.phone}</a>
             </div>
             <div>
               <span>Write</span>
-              <a href="mailto:advisory@aurelle.example">advisory@aurelle.example</a>
+              <a href={`mailto:${c.email}`}>{c.email}</a>
             </div>
           </div>
         </div>
@@ -90,12 +88,12 @@ export default function Contact({ enquiry }) {
             <div className="form-success" role="status">
               <div className="tick">✓</div>
               <h3>Thank you, {v.name.split(' ')[0]}.</h3>
-              <p style={{ color: 'var(--ink-70)' }}>Your advisor will be in touch within one business day.</p>
+              <p style={{ color: 'var(--ink-70)' }}>{c.thanks}</p>
               <button
                 type="button"
                 className="link"
                 onClick={() => {
-                  setV(empty)
+                  setV(blank(c))
                   setStatus('idle')
                 }}
               >
@@ -104,8 +102,8 @@ export default function Contact({ enquiry }) {
             </div>
           ) : (
             <>
-              <h3>Book a private viewing</h3>
-              <p>All conversations are confidential.</p>
+              <h3>{c.formTitle}</h3>
+              <p>{c.formText}</p>
               <div className="form-row">
                 <div className={`field ${errors.name ? 'has-error' : ''}`}>
                   <label htmlFor="f-name">Full name</label>
@@ -127,7 +125,7 @@ export default function Contact({ enquiry }) {
                 <div className="field">
                   <label htmlFor="f-interest">I’m interested in</label>
                   <select id="f-interest" value={v.interest} onChange={set('interest')}>
-                    {INTERESTS.map((i) => (
+                    {c.interests.map((i) => (
                       <option key={i}>{i}</option>
                     ))}
                   </select>
@@ -137,7 +135,7 @@ export default function Contact({ enquiry }) {
                 <span className="field-label" id="budget-label">Budget</span>
               </div>
               <div className="budget" role="radiogroup" aria-labelledby="budget-label">
-                {BUDGETS.map((b) => (
+                {c.budgets.map((b) => (
                   <button
                     type="button"
                     key={b}
@@ -155,9 +153,9 @@ export default function Contact({ enquiry }) {
                 <textarea id="f-msg" rows="3" value={v.message} onChange={set('message')} placeholder="Community, timing, must-haves…" />
               </div>
               <div className="form-foot">
-                <small>By submitting you agree to be contacted about your enquiry. We never share your details.</small>
+                <small>{c.consent}</small>
                 <button className="btn" type="submit" disabled={status === 'sending'}>
-                  {status === 'sending' ? 'Sending…' : 'Send enquiry'} <span className="arrow" />
+                  {status === 'sending' ? 'Sending…' : c.button} <span className="arrow" />
                 </button>
               </div>
             </>

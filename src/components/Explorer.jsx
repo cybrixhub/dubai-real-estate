@@ -1,8 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TOWER, apartments, aptById, tierOf, unitNo } from '../explorer/data.js'
+import { content } from '../content/index.js'
 import { tier, isTouch } from '../lib/device.js'
 import { useInView } from '../lib/hooks.js'
-import { scrollToY, lockScroll } from '../lib/scroll.js'
+import { boot, report, whenDone } from '../lib/boot.js'
+import { lockScroll } from '../lib/scroll.js'
 import '../explorer/explorer.css'
 
 // The explorer's 3D code (tower, apartments, furniture, tour) is its own lazy chunk.
@@ -82,6 +84,7 @@ export default function Explorer() {
   const [launched, setLaunched] = useState(false) // Explore Building pressed
   const [warm, setWarm] = useState(false) // desktop: scene pre-built (hidden) while the visitor approaches the section
   const [nearRef, near] = useInView('150% 0px', true)
+  const [hereRef, here] = useInView('-25% 0px')
   const [ready, setReady] = useState(false)
   const [progress, setProgress] = useState({ p: 0, label: 'Preparing the skyline' })
   const [ui, setUi] = useState({ level: 1, floor: 28, selected: false, aptId: null, roomId: null, mode: 'showcase', plate: 'idle' })
@@ -316,8 +319,35 @@ export default function Explorer() {
 
   /* ------------------------- showcase ⇄ explore (always user-initiated) ------------------------- */
   const prefetch = () => import('../explorer/ExplorerScene.jsx')
-  // Approaching the section: desktops build + compile the scene now (hidden, not rendering) so the button opens it instantly;
-  // phones only download the code (no GPU work until Explore Building).
+  // Desktop: the tower is prepared behind the preloader, alongside the hero's penthouse.
+  useEffect(() => {
+    if (tier !== 2) return
+    let on = true
+    prefetch().catch(() => report('explorer'))
+    whenDone('hero', 0.6).then(() => on && !boot.revealed && setWarm(true))
+    return () => {
+      on = false
+    }
+  }, [])
+  // The furnished floor (the heaviest part) is built while the visitor pauses on this section — it is a still
+  // image here, so nothing on screen can stutter — and is ready by the time a floor is opened.
+  // Phones build the tower itself at the same moment, so Explore Building opens without a wait.
+  useEffect(() => {
+    if (tier === 0 || !here || exp !== 'showcase' || (tier === 2 && !ready)) return
+    let t
+    const arm = () => {
+      clearTimeout(t)
+      t = setTimeout(() => (tier === 2 ? scene.current?.prepare() : setWarm(true)), 700)
+    }
+    arm()
+    window.addEventListener('scroll', arm, { passive: true })
+    return () => {
+      clearTimeout(t)
+      window.removeEventListener('scroll', arm)
+    }
+  }, [ready, here, exp])
+  // Otherwise, approaching the section: desktops build + compile the scene now (hidden, not rendering) so the button opens it instantly;
+  // phones only download the code at this point.
   useEffect(() => {
     if (!near || tier === 0) return
     if (tier !== 2) {
@@ -378,10 +408,6 @@ export default function Explorer() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [visible, exitTour, exitExperience])
-  const skip = () => {
-    const next = root.current?.nextElementSibling
-    if (next) scrollToY(next.getBoundingClientRect().top + window.scrollY, { duration: 0.7 })
-  }
 
   const toggleFull = () => {
     if (!document.fullscreenElement) stage.current?.requestFullscreen?.().catch(() => {})
@@ -395,6 +421,7 @@ export default function Explorer() {
 
   const onReady = useCallback(() => {
     setReady(true)
+    report('explorer')
     if (expRef.current === 'active') scene.current?.showcase(false)
   }, [])
   const onTour = useCallback(({ stop }) => setCaption(stop), [])
@@ -407,34 +434,23 @@ export default function Explorer() {
   const capRoom = caption?.room && apt ? apt.rooms.find((r) => r.id === caption.room) : null
 
   return (
-    <section id="explore" className={`xp is-${exp}`} ref={(el) => ((root.current = el), (nearRef.current = el))} aria-label="Residence explorer">
+    <section id="explore" className={`xp is-${exp}`} ref={(el) => ((root.current = el), (nearRef.current = el), (hereRef.current = el))} aria-label="Residence explorer">
       <div className="xp-split">
         <div className="xp-copy">
-          <span className="eyebrow">The Aurelle Gold · Downtown Dubai</span>
+          <span className="eyebrow">{content.explorer.eyebrow}</span>
           <h2 className="display h2">
-            Discover Your <em>Future Residence</em>
+            {content.explorer.title} <em>{content.explorer.titleEm}</em>
           </h2>
           <p className="lead">
-            A forty-storey tower wrapped in brushed-gold fins, rising above the Burj skyline — four private residences on every floor, each with
-            floor-to-ceiling views of the Gulf and the city.
+            {content.explorer.text}
           </p>
           <dl className="xp-info">
-            <div>
-              <dt>{TOWER.floors}</dt>
-              <dd>Floors</dd>
-            </div>
-            <div>
-              <dt>158 m</dt>
-              <dd>Height</dd>
-            </div>
-            <div>
-              <dt>{TOWER.floors * 4}</dt>
-              <dd>Residences</dd>
-            </div>
-            <div>
-              <dt>4</dt>
-              <dd>Per floor</dd>
-            </div>
+            {content.explorer.facts.map((f, i) => (
+              <div key={i}>
+                <dt>{f.value}</dt>
+                <dd>{f.label}</dd>
+              </div>
+            ))}
           </dl>
           <ul className="xp-types">
             {apartments.map((a) => (
@@ -448,14 +464,11 @@ export default function Explorer() {
           <div className="xp-cta">
             {tier > 0 && (
               <button className="btn" onClick={enterExperience} onPointerEnter={prefetch} onFocus={prefetch}>
-                Explore Building <span className="arrow" />
+                {content.explorer.button} <span className="arrow" />
               </button>
             )}
-            <button className="btn btn--ghost" onClick={skip}>
-              Continue to Next Section
-            </button>
           </div>
-          <p className="xp-note">Illustrative demonstration tower. Layouts and areas show design intent, not architectural plans.</p>
+          <p className="xp-note">{content.explorer.note}</p>
         </div>
         <div className="xp-poster" aria-hidden="false">
           <picture>
@@ -474,7 +487,10 @@ export default function Explorer() {
                 ref={scene}
                 running={visible || full}
                 onState={setUi}
-                onProgress={(p, label) => setProgress({ p, label })}
+                onProgress={(p, label) => {
+                  setProgress({ p, label })
+                  if (!boot.revealed) report('explorer', Math.min(0.95, p))
+                }}
                 onReady={onReady}
                 onTour={onTour}
                 onTourT={tourT}

@@ -1,8 +1,10 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { content } from '../content/index.js'
 import { gsap, ScrollTrigger, scrollToTarget } from '../lib/scroll.js'
 import { tier, prefersReducedMotion } from '../lib/device.js'
 import { useInView } from '../lib/hooks.js'
 import { heroState } from '../three/heroState.js'
+import { report, whenRevealed } from '../lib/boot.js'
 
 // The 3D scene is code-split: the page renders instantly with the poster art,
 // and the WebGL chunk streams in after first paint.
@@ -37,29 +39,27 @@ function PosterSkyline() {
 }
 
 export default function Hero() {
+  const c = content.hero
+  const tour = content.tour
   const root = useRef(null)
   const [stageRef, inView] = useInView('0px')
   const [mount3D, setMount3D] = useState(false)
   const [ready, setReady] = useState(false)
 
-  // WebGL never competes with first paint or the headline reveal:
-  // the chunk downloads/parses immediately, the scene mounts once the reveal has settled.
+  // The scene is built straight away, behind the preloader.
   useEffect(() => {
     if (tier === 0) return
     loadHeroScene()
-    let idleId
-    const t = setTimeout(() => {
-      const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 1))
-      idleId = idle(() => setMount3D(true), { timeout: 700 })
-    }, prefersReducedMotion ? 0 : 650)
-    return () => {
-      clearTimeout(t)
-      window.cancelIdleCallback?.(idleId)
-    }
+      .then(() => {
+        report('hero', 0.15)
+        setMount3D(true)
+      })
+      .catch(() => ['hero', 'interior', 'explorer'].forEach((k) => report(k))) // offline chunk: open on the poster
   }, [])
 
   const handleReady = () => {
     setReady(true)
+    report('hero')
     window.dispatchEvent(new Event('aurelle:hero-ready'))
   }
 
@@ -68,8 +68,11 @@ export default function Hero() {
   useLayoutEffect(() => {
     const ctx = gsap.context(() => {
       if (!prefersReducedMotion) {
-        gsap.from('.hero-title .line-mask > span', { yPercent: 110, duration: 1.5, ease: 'expo.out', stagger: 0.12, delay: 0.15 })
-        gsap.from('.hero-anim', { y: 24, opacity: 0, duration: 1.3, ease: 'power3.out', stagger: 0.08, delay: 0.55 })
+        // prepared now, played when the curtain lifts
+        const intro = gsap.timeline({ paused: true })
+        intro.from('.hero-title .line-mask > span', { yPercent: 110, duration: 1.3, ease: 'expo.out', stagger: 0.1, immediateRender: true }, 0.1)
+        intro.from('.hero-anim', { y: 24, opacity: 0, duration: 1.1, ease: 'power3.out', stagger: 0.07, immediateRender: true }, 0.35)
+        whenRevealed.then(() => intro.play())
       }
       if (JOURNEY) {
         // Pinned, scroll-scrubbed journey: aerial city → orbit The Aurelle Gold →
@@ -138,92 +141,79 @@ export default function Hero() {
       {JOURNEY && (
         <div className="tour">
           <div className="tour-intro glass">
-            <span className="eyebrow">Now releasing</span>
-            <h3>The Aurelle Gold</h3>
-            <p>24 floors wrapped in brushed-gold fins, set in a private 4-acre park with a reflecting pond.</p>
+            <span className="eyebrow">{tour.eyebrow}</span>
+            <h3>{tour.title}</h3>
+            <p>{tour.text}</p>
             <div className="tour-facts">
-              <div><strong>96 m</strong><span>Height</span></div>
-              <div><strong>124</strong><span>Residences</span></div>
-              <div><strong>Q4 2028</strong><span>Handover</span></div>
+              {tour.facts.map((f, i) => (
+                <div key={i}><strong>{f.value}</strong><span>{f.label}</span></div>
+              ))}
             </div>
           </div>
-          <div className="tour-card glass">
-            <span className="eyebrow">Duplex penthouse · Level 23</span>
-            <h3>The Salon</h3>
-            <p>64 m² of living beneath 3.8 m ceilings, framed by full-height glass on two sides.</p>
-          </div>
-          <div className="tour-card glass">
-            <span className="eyebrow">Entertaining</span>
-            <h3>Dining &amp; kitchen</h3>
-            <p>A walnut table for ten, a marble island and a linear fireplace in one long, light-filled room.</p>
-          </div>
-          <div className="tour-card glass">
-            <span className="eyebrow">The view</span>
-            <h3>270° over the Gulf</h3>
-            <p>From the supertall spire to the open sea — golden hour, every evening.</p>
-            <a className="btn tour-cta" href="#contact" onClick={(e) => (e.preventDefault(), scrollToTarget('#contact'))}>
-              Request a private viewing <span className="arrow" />
-            </a>
-          </div>
+          {tour.cards.map((t, i) => (
+            <div className="tour-card glass" key={i}>
+              <span className="eyebrow">{t.eyebrow}</span>
+              <h3>{t.title}</h3>
+              <p>{t.text}</p>
+              {i === tour.cards.length - 1 && (
+                <a className="btn tour-cta" href="#contact" onClick={(e) => (e.preventDefault(), scrollToTarget('#contact'))}>
+                  {tour.button} <span className="arrow" />
+                </a>
+              )}
+            </div>
+          ))}
         </div>
       )}
       <div className="hero-content">
         <div className="hero-copy">
-          <span className="eyebrow hero-anim">Private residences · Dubai</span>
+          <span className="eyebrow hero-anim">{c.eyebrow}</span>
           <h1 className="display hero-title">
             <span className="line-mask">
-              <span>Live above</span>
+              <span>{c.line1}</span>
             </span>
             <span className="line-mask">
               <span>
-                <em>the horizon.</em>
+                <em>{c.line2}</em>
               </span>
             </span>
           </h1>
           <p className="hero-sub hero-anim">
-            Aurelle curates Dubai’s most exceptional addresses — sky residences, beachfront villas and full-floor penthouses, selected
-            for architecture that will still matter in fifty years.
+            {c.text}
           </p>
           <div className="hero-actions hero-anim">
             <a href="#explore" className="btn" onClick={(e) => (e.preventDefault(), scrollToTarget('#explore'))}>
-              Explore residences <span className="arrow" />
+              {c.button1} <span className="arrow" />
             </a>
             <a href="#contact" className="btn btn--ghost" onClick={(e) => (e.preventDefault(), scrollToTarget('#contact'))}>
-              Private consultation
+              {c.button2}
             </a>
           </div>
         </div>
 
         <aside className="hero-card hero-anim" aria-label="Featured release">
-          <span className="eyebrow">Now releasing</span>
-          <h3>The Aurelle Gold</h3>
-          <p>Waterfront Downtown · 24 floors · gold-fin façade</p>
+          <span className="eyebrow">{c.cardEyebrow}</span>
+          <h3>{c.cardTitle}</h3>
+          <p>{c.cardText}</p>
           <div className="row">
             <div>
-              <div className="small">Floors available</div>
-              <div className="big">9</div>
+              <div className="small">{c.cardLeftLabel}</div>
+              <div className="big">{c.cardLeftValue}</div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div className="small">From</div>
-              <div style={{ fontFamily: 'var(--serif)', fontSize: '1.4rem' }}>AED 6.2M</div>
+              <div className="small">{c.cardRightLabel}</div>
+              <div style={{ fontFamily: 'var(--serif)', fontSize: '1.4rem' }}>{c.cardRightValue}</div>
             </div>
           </div>
         </aside>
 
         <div className="hero-bottom hero-anim">
           <div className="hero-stats">
-            <div>
-              <strong>AED 9.4B</strong>
-              <span>Transacted</span>
-            </div>
-            <div>
-              <strong>1,280</strong>
-              <span>Homes placed</span>
-            </div>
-            <div>
-              <strong>17 yrs</strong>
-              <span>In Dubai</span>
-            </div>
+            {c.stats.map((s, i) => (
+              <div key={i}>
+                <strong>{s.value}</strong>
+                <span>{s.label}</span>
+              </div>
+            ))}
           </div>
           <div className="scroll-cue">
             <i /> {JOURNEY ? 'Scroll to enter the residence' : 'Scroll to discover'}

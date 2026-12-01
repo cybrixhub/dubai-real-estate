@@ -2,6 +2,7 @@ import Lenis from 'lenis'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { prefersReducedMotion } from './device.js'
+import { boot, whenRehearsing, whenRevealed } from './boot.js'
 
 gsap.registerPlugin(ScrollTrigger)
 // Mobile URL-bar show/hide must not re-layout pinned sections mid-scroll.
@@ -19,9 +20,14 @@ export function initSmoothScroll() {
   gsap.ticker.lagSmoothing(0)
   // Always open on the hero (the intro is designed for it), unless a deep link asks otherwise.
   lenis.scrollTo(0, { immediate: true, force: true })
+  if (!boot.revealed) {
+    lenis.stop()
+    whenRehearsing.then(() => ScrollTrigger.refresh())
+    whenRevealed.then(() => lenis?.start())
+  }
   if (location.hash.length > 1) {
     const hash = location.hash
-    setTimeout(() => scrollToTarget(hash), 600)
+    whenRevealed.then(() => setTimeout(() => scrollToTarget(hash), 400))
   }
   return () => {
     gsap.ticker.remove(raf)

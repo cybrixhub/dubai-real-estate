@@ -1,11 +1,10 @@
 import { useEffect, useRef } from 'react'
+import { content } from '../content/index.js'
 import { gsap } from '../lib/scroll.js'
 import { prefersReducedMotion } from '../lib/device.js'
 
-const TEXT =
-  'We believe a home in Dubai should be chosen the way great architecture is made — slowly, with intent, and with an eye on the next generation. Every residence we represent is visited, measured and lived in by our team before it reaches you.'
-
 export default function Intro() {
+  const c = content.intro
   const root = useRef(null)
   useEffect(() => {
     const ctx = gsap.context(() => {
@@ -34,24 +33,22 @@ export default function Intro() {
   return (
     <section className="section intro" ref={root} aria-label="Our approach">
       <div className="container intro-grid">
-        <span className="eyebrow">Our approach</span>
+        <span className="eyebrow">{c.eyebrow}</span>
         <div>
           <p className="intro-statement">
-            {TEXT.split(' ').map((w, i) => (
+            {c.statement.split(' ').map((w, i) => (
               <span key={i} className="w">
                 {w}{' '}
               </span>
             ))}
           </p>
           <div className="intro-meta">
-            <div>
-              <strong style={{ display: 'block', color: 'var(--charcoal)', marginBottom: 6 }}>Curated, not listed</strong>
-              Fewer than one in twelve developments we review earns a place in our portfolio.
-            </div>
-            <div>
-              <strong style={{ display: 'block', color: 'var(--charcoal)', marginBottom: 6 }}>One advisor, end to end</strong>
-              From first viewing to title deed, Golden Visa and handover — a single point of contact.
-            </div>
+            {c.points.map((p, i) => (
+              <div key={i}>
+                <strong style={{ display: 'block', color: 'var(--charcoal)', marginBottom: 6 }}>{p.title}</strong>
+                {p.text}
+              </div>
+            ))}
           </div>
         </div>
       </div>

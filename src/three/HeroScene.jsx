@@ -14,7 +14,8 @@ import { skyEquirect } from './sky.js'
 import { precompile, warmRender } from './warmup.js'
 import { mulberry32 } from '../lib/hooks.js'
 import { trustworthySample } from '../lib/quality.js'
-import { tier, prefersReducedMotion } from '../lib/device.js'
+import { tier, weakGPU, prefersReducedMotion } from '../lib/device.js'
+import { report, slice, useRehearsing, useRevealed } from '../lib/boot.js'
 
 /* Scene scale: 1 unit = 10 metres. */
 
@@ -466,12 +467,13 @@ function CameraRig({ started, interior }) {
   const first = useRef(true)
   const iFirst = useRef(true)
 
-  // The aerial descent starts with the first visible frame, not when the chunk loads.
+  // The aerial descent starts when the curtain lifts, not while the scene is still being prepared.
+  const revealed = useRevealed()
   useEffect(() => {
-    if (prefersReducedMotion || !started) return
+    if (prefersReducedMotion || !started || !revealed) return
     const tw = gsap.to(intro.current, { v: 1, duration: 5.5, ease: 'power3.out', delay: 0.1 })
     return () => tw.kill()
-  }, [started])
+  }, [started, revealed])
 
   useFrame((state, rawDt) => {
     const dt = Math.min(rawDt, 1 / 20) // no camera jumps after tab switches / hitches
@@ -556,14 +558,15 @@ function useInterior(started) {
   useEffect(() => {
     if (!started) return
     let alive = true
-    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 120))
-    // every heavy stage gets its own idle slice, so no single task blocks the page for long
-    const slice = () => new Promise((r) => idle(r, { timeout: 1200 }))
-    const id = idle(
-      async () => {
+    // every heavy stage gets its own slice (back to back behind the preloader, idle time afterwards)
+    ;(async () => {
+        await slice(2500)
+        if (!alive) return
+        let n = 0
         const M = materials()
         for (const key of INTERIOR_MATERIALS) {
           void M[key] // creates the material + its procedural texture
+          report('interior', (0.45 * ++n) / INTERIOR_MATERIALS.length)
           await slice()
           if (!alive) return
         }
@@ -572,6 +575,7 @@ function useInterior(started) {
         scene.add(built.group)
         await slice()
         if (!alive) return
+        report('interior', 0.6)
         const pmrem = new THREE.PMREMGenerator(gl)
         const sky = skyEquirect({ warm: 1, sunU: 0.12, sunV: 0.42 })
         const env = pmrem.fromEquirectangular(sky)
@@ -596,19 +600,20 @@ function useInterior(started) {
         if (!alive) return
         ref.current = { scene, camera, path: built.path, look: built.look, env }
         setReady(true)
-      },
-      { timeout: 2500 }
-    )
+        report('interior')
+    })().catch((e) => {
+      console.error('[hero] interior failed', e)
+      report('interior')
+    })
     return () => {
       alive = false
-      window.cancelIdleCallback?.(id)
     }
   }, [started, gl])
   return ref
 }
 
-function Journey({ started }) {
-  const interior = useInterior(started)
+function Journey({ started, built }) {
+  const interior = useInterior(built) // built while the driver is still linking the city's shaders
   return (
     <>
       <CameraRig started={started} interior={interior} />
@@ -669,7 +674,7 @@ function Warmup({ onDone }) {
   const { gl, scene, camera } = useThree()
   useEffect(() => {
     let alive = true
-    const id = requestAnimationFrame(async () => {
+    const id = setTimeout(async () => {
       try {
         // 1) link every variant (canvas + reflection pass) on the driver's threads; the page stays responsive
         await precompile(gl, scene, camera, { offscreen: true, alive: () => alive })
@@ -689,7 +694,7 @@ function Warmup({ onDone }) {
     })
     return () => {
       alive = false
-      cancelAnimationFrame(id)
+      clearTimeout(id)
     }
   }, [gl, scene, camera, onDone])
   return null
@@ -734,7 +739,8 @@ function Lights() {
 }
 
 // Quality ladder driven by measured frame rate (never below the initial look on capable GPUs).
-const LEVELS = tier === 2 ? [{ dpr: 1, reflect: false }, { dpr: 1.25, reflect: true }, { dpr: 1.5, reflect: true }] : [{ dpr: 1, reflect: false }, { dpr: 1.25, reflect: false }, { dpr: 1.5, reflect: false }]
+// Integrated GPUs keep the full look (reflections included) at native CSS resolution.
+const LEVELS = tier === 2 && weakGPU ? [{ dpr: 1, reflect: true }, { dpr: 1, reflect: true }, { dpr: 1, reflect: true }] : tier === 2 ? [{ dpr: 1, reflect: false }, { dpr: 1.25, reflect: true }, { dpr: 1.5, reflect: true }] : [{ dpr: 1, reflect: false }, { dpr: 1.25, reflect: false }, { dpr: 1.5, reflect: false }]
 
 // Desktop never drops below the reflective-water look; only resolution adapts.
 const MIN_LEVEL = tier === 2 ? 1 : 0
@@ -744,7 +750,14 @@ const STAGES = 6
 
 export default function HeroScene({ active = true, onReady }) {
   const [stage, setStage] = useState(0)
+  const running = useRehearsing()
+  const [framed, setFramed] = useState(false) // first frames drawn: rest until the curtain lifts, the GPU is needed elsewhere
+  const handleReady = useCallback(() => {
+    setFramed(true)
+    onReady?.()
+  }, [onReady])
   useEffect(() => {
+    report('hero', 0.15 + (0.45 * stage) / STAGES)
     if (stage >= STAGES) return
     const t = setTimeout(() => setStage(stage + 1), 24)
     return () => clearTimeout(t)
@@ -757,7 +770,7 @@ export default function HeroScene({ active = true, onReady }) {
   return (
     <Canvas
       className="hero-canvas"
-      frameloop={active && compiled ? 'always' : 'never'}
+      frameloop={active && compiled && (running || !framed) ? 'always' : 'never'}
       dpr={dpr}
       shadows={tier === 2 ? 'percentage' : false} // PCF: r187 silently downgrades the default PCFSoft on first use and recompiles every shader
       camera={{ fov: 32, near: 1, far: 9000, position: [300, 160, 400] }}
@@ -778,9 +791,9 @@ export default function HeroScene({ active = true, onReady }) {
       {stage > 2 && <GoldSite />}
       {stage > 3 && <PalmIsland />}
       {stage > 4 && <Ground reflect={q.reflect} />}
-      <Journey started={compiled} />
+      <Journey started={compiled} built={stage >= STAGES} />
       {stage >= STAGES && !compiled && <Warmup onDone={onCompiled} />}
-      {compiled && <ReadySignal onReady={onReady} />}
+      {compiled && <ReadySignal onReady={handleReady} />}
     </Canvas>
   )
 }

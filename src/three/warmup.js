@@ -43,8 +43,9 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms))
  */
 export async function precompile(gl, scene, camera, { screen = true, offscreen = false, alive = () => true, timeout = 20000 } = {}) {
   const prev = gl.getRenderTarget()
-  const known = new Set(gl.info.programs)
+  const pending = new Set() // only this scene's programs: other scenes may be compiling at the same time
   const submit = (rt) => {
+    const known = new Set(gl.info.programs)
     gl.setRenderTarget(rt)
     try {
       gl.compile(scene, camera)
@@ -52,6 +53,7 @@ export async function precompile(gl, scene, camera, { screen = true, offscreen =
       gl.setRenderTarget(prev)
       rt.dispose()
     }
+    for (const p of gl.info.programs) if (!known.has(p)) pending.add(p)
   }
   if (screen) {
     const rt = new THREE.WebGLRenderTarget(8, 8)
@@ -72,7 +74,6 @@ export async function precompile(gl, scene, camera, { screen = true, offscreen =
     gl.initTexture(t)
     await pause(0)
   }
-  const pending = new Set(gl.info.programs.filter((p) => !known.has(p)))
   const t0 = performance.now()
   while (pending.size && alive() && performance.now() - t0 < timeout) {
     await pause(24)

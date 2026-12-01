@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { reasons } from '../data.js'
+import { content } from '../content/index.js'
 import { gsap } from '../lib/scroll.js'
 import { prefersReducedMotion } from '../lib/device.js'
 
@@ -18,6 +18,7 @@ function SkylineLine() {
 }
 
 export default function WhyDubai() {
+  const c = content.why
   const root = useRef(null)
   useEffect(() => {
     const ctx = gsap.context(() => {
@@ -57,23 +58,22 @@ export default function WhyDubai() {
     <section id="why-dubai" className="section why" ref={root} aria-label="Why invest in Dubai">
       <div className="container why-grid">
         <div className="why-sticky">
-          <span className="eyebrow">Why Dubai</span>
+          <span className="eyebrow">{c.eyebrow}</span>
           <h2 className="display h2" style={{ margin: '18px 0 26px' }}>
-            A city built <em>for the long view</em>
+            {c.title} <em>{c.titleEm}</em>
           </h2>
           <p className="lead">
-            Political stability, a currency pegged to the US dollar, world-class infrastructure and one of the most transparent property
-            registries in the region — Dubai has become the safe harbour for global private wealth.
+            {c.text}
           </p>
           <SkylineLine />
         </div>
         <div>
           <div className="reasons">
-            {reasons.map((r) => (
-              <div className="reason" key={r.label}>
+            {c.reasons.map((r, i) => (
+              <div className="reason" key={i}>
                 <div className="reason-value">
                   {r.prefix && <small>{r.prefix}</small>}
-                  <span data-count={r.value}>{r.value}</span>
+                  {/^\d{1,6}$/.test(r.value) ? <span data-count={r.value}>{r.value}</span> : <span>{r.value}</span>}
                   <small>{r.suffix}</small>
                 </div>
                 <h4>{r.label}</h4>
@@ -82,8 +82,7 @@ export default function WhyDubai() {
             ))}
           </div>
           <p className="why-note">
-            Indicative figures for guidance only. Yields vary by community and property; visa and ownership rules are set by the relevant UAE
-            authorities and may change. Speak with an advisor for current criteria.
+            {c.note}
           </p>
         </div>
       </div>
