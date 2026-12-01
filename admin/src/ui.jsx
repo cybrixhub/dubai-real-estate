@@ -15,6 +15,7 @@ const PATHS = {
   user: 'M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4zM4 21c1-4 4-6 8-6s7 2 8 6',
   up: 'M12 19V5M6 11l6-6 6 6',
   down: 'M12 5v14M6 13l6 6 6-6',
+  exit: 'M10 4H4v16h6M9 12h11M16 8l4 4-4 4',
   out: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
 }
 export const Icon = ({ name }) => (

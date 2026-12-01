@@ -24,7 +24,6 @@ async function call(method, path, body, raw) {
 export const api = {
   session: () => call('GET', '/session'),
   login: (email, password) => call('POST', '/login', { email, password }),
-  setup: (email, password) => call('POST', '/setup', { email, password }),
   logout: () => call('POST', '/logout', {}),
   site: () => call('GET', '/site'),
   save: (base, site) => call('PUT', '/site', { base, site }),

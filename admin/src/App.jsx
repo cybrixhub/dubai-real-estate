@@ -92,6 +92,12 @@ export default function App() {
     },
     [meta.id, say]
   )
+  const logout = async () => {
+    await api.logout().catch(() => {})
+    setSite(null)
+    setDirty(false)
+    setSession((s) => ({ ...s, signedIn: false, email: undefined }))
+  }
   const go = (p) => (location.hash = `#/${p}`)
 
   if (error && !site)
@@ -120,7 +126,7 @@ export default function App() {
     )
 
   const [page = 'overview', sub] = path[0] ? path : ['overview']
-  const props = { site, meta, save, say, go, sub, setDirty, session, reload: load }
+  const props = { site, meta, save, say, go, sub, setDirty, session, logout, reload: load }
   return (
     <div className="studio">
       <aside className="rail">
@@ -140,20 +146,14 @@ export default function App() {
             <Icon name="out" />
             <span>View website</span>
           </a>
-          <button
-            onClick={async () => {
-              await api.logout().catch(() => {})
-              setSite(null)
-              setDirty(false)
-              setSession({ ...session, signedIn: false })
-            }}
-          >
-            Sign out
+          <button onClick={logout}>
+            <Icon name="exit" />
+            <span>Logout</span>
           </button>
         </div>
       </aside>
       <main className="desk">
-        {!meta.writable && <p className="msg is-bad">Storage is not connected on this server, so nothing can be saved yet. See admin/README.md.</p>}
+        {!meta.writable && <p className="msg is-bad">Storage is not connected on this server, so nothing can be saved yet.</p>}
         <Suspense fallback={<i className="spin" />}>
           {page === 'plans' && sub ? (
             <PlanEditor key={sub} {...props} />

@@ -7,17 +7,17 @@ Everything the panel needs is in this folder. Visitors never download any of it:
 | On your computer | `npm run dev`, then open <http://localhost:5173/admin/> |
 | Online | `https://your-domain/admin/` |
 
-## First visit
+## Account
 
-Open the panel on your computer. It asks for an email and a password (10 characters or more) and saves the account in
-`admin/.env`. That file is private: it is ignored by git. To change it later: `npm run admin:account`, then restart.
+One account, kept in `admin/.env` as an email and a salted password hash. The file is private: it is ignored by git.
+To change it: `npm run admin:account`.
 
 ## Online (Vercel)
 
 The online website cannot write files, so it needs two things once:
 
-1. **Storage**: Vercel → your project → Storage → Create → Blob, connect it to the project.
-   This adds `BLOB_READ_WRITE_TOKEN` for you.
+1. **Storage**: Vercel → your project → Storage → Create → Blob with **Public** access, connect it to the
+   project and select "Add a read-write token env var to this connection" (`BLOB_READ_WRITE_TOKEN`).
 2. **Account**: Vercel → Settings → Environment Variables → add the three lines from `admin/.env`:
    `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`.
 

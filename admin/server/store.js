@@ -82,7 +82,7 @@ export async function version(id) {
   return db().read(id)
 }
 export async function save(site) {
-  if (!writable()) throw fail(503, 'Storage is not connected yet. See admin/README.md.')
+  if (!writable()) throw fail(503, 'Storage is not connected yet.')
   const id = newId()
   await db().write(id, JSON.stringify(site))
   const old = (await db().list()).slice(KEEP).map((v) => v.id)
@@ -97,7 +97,7 @@ const KINDS = [
 ]
 /** Stores a picture under the hash of its contents; its type is checked by content, not by name. */
 export async function saveMedia(buf) {
-  if (!writable()) throw fail(503, 'Storage is not connected yet. See admin/README.md.')
+  if (!writable()) throw fail(503, 'Storage is not connected yet.')
   const k = buf.length > 100 && KINDS.find(([, , test]) => test(buf))
   if (!k) throw fail(400, 'Please use a JPG, PNG or WebP picture.')
   return db().media(`${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32)}.${k[0]}`, buf, k[1])

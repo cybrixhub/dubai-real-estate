@@ -3,7 +3,6 @@ import { loadEnv } from './account.js'
 /** Runs the admin API inside `npm run dev` and `npm run preview`, so nothing else has to be started. */
 export default function adminServer() {
   const attach = (load) => async (server) => {
-    await loadEnv()
     server.middlewares.use(async (req, res, next) => {
       const url = (req.url || '').split('?')[0]
       if (url === '/admin') {
@@ -13,6 +12,7 @@ export default function adminServer() {
       }
       if (!url.startsWith('/api/')) return next()
       try {
+        if (url.startsWith('/api/admin/')) await loadEnv()
         const { default: handler } = await load(server)
         await handler(req, res)
       } catch (e) {

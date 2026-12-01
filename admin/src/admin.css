@@ -1104,3 +1104,22 @@ textarea:focus-visible {
     transition: none !important;
   }
 }
+
+/* ---------- account ---------- */
+.account {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.account > div {
+  display: grid;
+  gap: 4px;
+}
+.account strong {
+  font: 500 1.6rem/1.2 var(--serif);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .account {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

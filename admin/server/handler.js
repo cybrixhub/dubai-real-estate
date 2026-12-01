@@ -34,7 +34,6 @@ async function json(req) {
 
 const isSecure = (req) => !!process.env.VERCEL || req.headers['x-forwarded-proto'] === 'https'
 const clientIp = (req) => (process.env.VERCEL ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : req.socket?.remoteAddress) || 'unknown'
-const isLocal = (req) => !process.env.VERCEL && !req.headers['x-forwarded-for'] && /^(::1|127\.|::ffff:127\.)/.test(req.socket?.remoteAddress || '') && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host || '')
 
 function sameOrigin(req) {
   if (req.headers['x-aurelle-admin'] !== '1') return false
@@ -78,7 +77,7 @@ export default async function handler(req, res) {
     if (!get && !sameOrigin(req)) return send(403, { error: 'This request did not come from the admin panel.' })
     const session = auth.readSession(auth.tokenFrom(req, secure))
 
-    if (route === 'GET /session') return send(200, { signedIn: !!session, email: session ? auth.adminEmail() : undefined, configured: auth.configured(), canSetUp: !auth.configured() && isLocal(req) })
+    if (route === 'GET /session') return send(200, { signedIn: !!session, email: session ? auth.adminEmail() : undefined, configured: auth.configured() })
     if (route === 'POST /login') {
       const ip = clientIp(req)
       const wait = auth.waitFor(ip)
@@ -89,16 +88,6 @@ export default async function handler(req, res) {
         return send(401, { error: 'The email or password is not right.' })
       }
       auth.passed(ip)
-      return send(200, { ok: true, email: auth.adminEmail() }, { 'Set-Cookie': auth.sessionCookie(auth.createSession(), secure) })
-    }
-    if (route === 'POST /setup') {
-      // only ever on the owner's own computer, and only while no account exists
-      if (auth.configured() || !isLocal(req)) return send(403, { error: 'The account already exists.' })
-      const { email, password } = await json(req)
-      if (!/^[^\s@]{1,60}@[^\s@]+\.[^\s@]{2,}$/.test(email || '')) return send(400, { error: 'Please enter a valid email.' })
-      if (typeof password !== 'string' || password.length < 10 || password.length > 200) return send(400, { error: 'Please use a password of at least 10 characters.' })
-      const { createAccount } = await import('./account.js')
-      await createAccount(email, password)
       return send(200, { ok: true, email: auth.adminEmail() }, { 'Set-Cookie': auth.sessionCookie(auth.createSession(), secure) })
     }
     if (route === 'POST /logout') return send(200, { ok: true }, { 'Set-Cookie': auth.sessionCookie('', secure) })
