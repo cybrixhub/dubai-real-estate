@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { lockScroll } from '../lib/scroll.js'
 import { prefersReducedMotion } from '../lib/device.js'
@@ -6,10 +6,29 @@ import PlanSvg from './PlanSvg.jsx'
 
 export const loadScene = () => import('./PlanScene.jsx')
 const PlanScene = lazy(loadScene)
-const SCRUB = 3600 // wheel pixels for a whole visit
+const SCRUB = 3600 // wheel pixels for a visit of about a minute; longer visits (more rooms, more floors) get more
+const scrub = (seconds) => SCRUB * Math.max(1, (seconds || 40) / 60)
 
 /** Full-screen visit. Mounted only while open: closing it frees the scene and its GPU memory. */
-export default function PlanViewer({ model, start = 'walk', onClose, onShot, autoShot }) {
+export default function PlanViewer({ model: listing, start = 'walk', floor: first = 0, onClose, onShot, autoShot, onCover }) {
+  const floors = listing.floors
+  // a home of a few floors is one visit, up the stairs; a large building is seen floor by floor
+  const house = useMemo(() => {
+    if (!floors || floors.length > 4) return null
+    const area = floors.reduce((a, f) => a + f.model.area, 0)
+    const stairs = floors.filter((f) => f.model.rooms.some((r) => r.type === 'stairs')).length
+    return area <= 1100 && stairs >= Math.min(2, floors.length) ? floors : null
+  }, [floors])
+  const [level, setLevel] = useState(0) // the floor the walk is on (house) or the floor shown (cut away)
+  const [cut, setCut] = useState(-1)
+  const [floor, setFloor] = useState(Math.min(first, (floors?.length || 1) - 1)) // a floor, or 'all' for the whole building
+  const whole = floor === 'all'
+  const model = useMemo(() => {
+    if (!floors) return listing
+    if (house) return { ...listing, ...floors[0].model, id: `${listing.id}-house`, name: listing.name, floors: undefined }
+    const f = floors[whole ? 0 : floor].model
+    return { ...listing, ...f, id: `${listing.id}-${floor}`, name: listing.name, floors: undefined }
+  }, [listing, floors, floor, whole, house])
   const scene = useRef(null)
   const root = useRef(null)
   const me = useRef(null)
@@ -22,12 +41,52 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
   const [progress, setProgress] = useState({ p: 0, label: 'Reading the plan' })
   const [mode, setMode] = useState('model')
   const [furnished, setFurnished] = useState(true)
+  const [look, setLook] = useState(() => {
+    try {
+      return localStorage.getItem('aurelle-look') || 'realistic'
+    } catch {
+      return 'realistic'
+    }
+  })
   const [playing, setPlaying] = useState(false)
   const [room, setRoom] = useState(null)
   const [stops, setStops] = useState([])
-  const current = room && model.rooms.find((r) => r.id === room)
+  const current = useMemo(() => {
+    if (!room) return null
+    if (!house) return model.rooms.find((r) => r.id === room)
+    const [i, id] = room.split(':')
+    return house[+i]?.model.rooms.find((r) => r.id === id)
+  }, [room, house, model])
 
+  const toFloor = (f) => {
+    if (house) {
+      // one home: jump the visit to that floor, or lift the floors above off to look into it
+      setCut(f === 'all' ? -1 : f)
+      if (modeRef.current === 'walk' && f !== 'all') {
+        const s = stops.find((q) => q.floor === f)
+        if (s) seek(s.t)
+      } else scene.current?.cut(f === 'all' ? -1 : f)
+      return
+    }
+    if (f === floor) return
+    clearTimeout(enter.current)
+    pause()
+    t.current = 0
+    modeRef.current = 'model'
+    setMode('model')
+    setReady(false)
+    setStops([])
+    setRoom(null)
+    setFurnished(true)
+    setProgress({ p: 0, label: 'Reading the plan' })
+    setFloor(f)
+  }
   const go = useCallback((m) => {
+    // walking goes up the stairs: every floor must be in place
+    if (m === 'walk') {
+      setCut(-1)
+      scene.current?.cut(-1)
+    }
     modeRef.current = m
     setMode(m)
     scene.current?.mode(m)
@@ -81,7 +140,7 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
     const onWheel = (e) => {
       if (modeRef.current !== 'walk') return
       e.preventDefault()
-      push(Math.max(-160, Math.min(160, e.deltaY)) / SCRUB)
+      push(Math.max(-160, Math.min(160, e.deltaY)) / scrub(scene.current?.seconds()))
     }
     let y = null
     const onStart = (e) => (y = e.touches.length === 1 && !e.target.closest('button, .pv-map') ? e.touches[0].clientY : null)
@@ -89,7 +148,7 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
       if (y == null || modeRef.current !== 'walk') return
       e.preventDefault()
       const n = e.touches[0].clientY
-      push((y - n) / (window.innerHeight * 3.4))
+      push((y - n) / (window.innerHeight * 3.4 * Math.max(1, (scene.current?.seconds() || 40) / 60)))
       y = n
     }
     const onKey = (e) => {
@@ -121,6 +180,9 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
   const onReady = useCallback(() => {
     setReady(true)
     setStops(scene.current?.stops() || [])
+    if (look !== 'realistic') scene.current?.style(look)
+    // a first cover picture: the whole home from above, once it has risen
+    if (onCover) setTimeout(() => onCover(scene.current?.shot()), prefersReducedMotion ? 300 : 2200)
     if (autoShot) {
       // admin panel: a cover picture from the living room, without anyone having to look for the view
       const stop = scene.current?.stops().find((s) => /living|salon|majlis/.test(model.rooms.find((r) => r.id === s.id)?.type || '')) || scene.current?.stops()[0]
@@ -138,8 +200,9 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
     // let the home rise, then step inside
     if (start === 'walk' && scene.current?.stops().length) enter.current = setTimeout(() => modeRef.current === 'model' && go('walk'), prefersReducedMotion ? 0 : 2300)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [go, start])
-  const onPose = useCallback((x, z, a) => {
+  }, [go, start, look])
+  const onPose = useCallback((x, z, a, lv) => {
+    if (lv !== undefined) setLevel((q) => (q === lv ? q : lv))
     me.current?.setAttribute('transform', `translate(${x.toFixed(2)} ${z.toFixed(2)}) rotate(${((a * 180) / Math.PI).toFixed(1)})`)
   }, [])
   const onT = useCallback((v) => {
@@ -164,6 +227,8 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
         <PlanScene
           ref={scene}
           model={model}
+          stack={whole && !house ? floors : null}
+          house={house}
           onReady={onReady}
           onError={() => setFailed(true)}
           onProgress={(p, label) => setProgress({ p, label })}
@@ -195,9 +260,33 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
         </button>
         <div className="pv-title">
           <strong>{model.name}</strong>
-          <span>{model.place || `${model.area} m² · your plan`}</span>
+          <span>{house ? (mode === 'walk' ? house[level]?.name : cut < 0 ? `${house.length} floors` : house[cut].name) : floors ? (whole ? `Whole building · ${floors.length} floors` : floors[floor].name) : model.place || `${model.area} m² · your plan`}</span>
         </div>
         {ready && (
+          <div className="pv-switch pv-look" role="group" aria-label="Look">
+            {[
+              ['realistic', 'Realistic'],
+              ['illustrated', 'Illustrated'],
+            ].map(([k, label]) => (
+              <button
+                key={k}
+                aria-pressed={look === k}
+                onClick={() => {
+                  setLook(k)
+                  scene.current?.style(k)
+                  try {
+                    localStorage.setItem('aurelle-look', k)
+                  } catch {
+                    /* private window */
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {ready && (!whole || house) && (
           <div className="pv-switch" role="group" aria-label="Furnishing">
             {[true, false].map((on) => (
               <button
@@ -215,11 +304,26 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
         )}
       </header>
 
+      {floors && (
+        <nav className="pv-floors" aria-label="Floors">
+          <button aria-pressed={house ? mode !== 'walk' && cut < 0 : whole} onClick={() => toFloor('all')}>
+            {house ? 'Whole home' : 'Building'}
+          </button>
+          {floors
+            .map((f, i) => (
+              <button key={i} aria-pressed={house ? (mode === 'walk' ? level === i : cut === i) : floor === i} onClick={() => toFloor(i)}>
+                {f.name}
+              </button>
+            ))
+            .reverse()}
+        </nav>
+      )}
+
       {ready && (
         <>
           {mode === 'walk' && (
             <div className="pv-map">
-              <PlanSvg model={model} labels={false} active={room} onRoom={toRoom} marker={me} />
+              <PlanSvg model={house ? { ...house[level].model, name: listing.name } : model} labels={false} active={house ? room?.split(':')[1] : room} onRoom={(id) => toRoom(house ? `${level}:${id}` : id)} marker={me} />
             </div>
           )}
           {mode === 'walk' && current && (
@@ -228,7 +332,7 @@ export default function PlanViewer({ model, start = 'walk', onClose, onShot, aut
               <span>{current.area} m²</span>
             </div>
           )}
-          {mode === 'walk' && !current && <div className="pv-hint">Scroll to walk through</div>}
+          {mode === 'walk' && !current && stops.length > 0 && t.current < 0.04 && <div className="pv-hint">Scroll to walk through</div>}
           <footer className="pv-bottom">
             {mode === 'walk' && stops.length > 0 && (
               <div className="pv-rail">

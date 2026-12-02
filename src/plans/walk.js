@@ -1,14 +1,18 @@
+import { flight } from './furnish.js'
+
 /*
  * Plans a visit: in through the front door, room by room, around the furniture, always looking at
  * something worth seeing. Pure data (no three.js): `sample(t)` is a function of 0..1, so scrolling
  * back retraces the visit exactly.
  */
-const RES = 0.12
+const FINE = 0.12
 const EYE = 1.58
 const RANK = { hall: 1, living: 2, dining: 3, kitchen: 4, terrace: 5, study: 6, master: 7, bed: 8, wardrobe: 9, bath: 9, wc: 9, garage: 11 }
 
-export function planWalk(model, footprints) {
+export function planWalk(model, footprints, opts = {}) {
   const B = model.bounds
+  // big floors use a coarser grid, so planning stays instant
+  const RES = Math.max(FINE, Math.sqrt(((B.x1 - B.x0 + 3) * (B.z1 - B.z0 + 3)) / 260000))
   const m = 1.6
   const ox = B.x0 - m
   const oz = B.z0 - m
@@ -48,24 +52,54 @@ export function planWalk(model, footprints) {
     return true
   }
 
+  // open door leaves: not an obstacle to walk round, but nothing to stand behind either
+  const leaves = model.openings
+    .filter((o) => (o.kind === 'door' || o.kind === 'entry') && o.b - o.a < 1.35)
+    // which way a leaf swings is not certain from a drawing: keep clear of every way it could
+    .flatMap((o) => {
+      const l = o.b - o.a - 0.1
+      return o.axis === 'x'
+        ? [[o.a + 0.05, o.at, o.a + 0.05, o.at - l], [o.a + 0.05, o.at, o.a + 0.05, o.at + l], [o.b - 0.05, o.at, o.b - 0.05, o.at - l], [o.b - 0.05, o.at, o.b - 0.05, o.at + l]]
+        : [[o.at, o.a + 0.05, o.at - l, o.a + 0.05], [o.at, o.a + 0.05, o.at + l, o.a + 0.05], [o.at, o.b - 0.05, o.at - l, o.b - 0.05], [o.at, o.b - 0.05, o.at + l, o.b - 0.05]]
+    })
+  const toLeaf = (x, z) => {
+    let best = 9
+    for (const [x0, z0, x1, z1] of leaves) {
+      if (Math.abs(x - x0) > 3 || Math.abs(z - z0) > 3) continue
+      const dx = x1 - x0
+      const dz = z1 - z0
+      const u = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / (dx * dx + dz * dz || 1)))
+      best = Math.min(best, Math.hypot(x - x0 - dx * u, z - z0 - dz * u))
+    }
+    return best
+  }
   /** 0..1: how much of the view straight ahead is taken up by something close (a wardrobe, a wall) */
   const blocked = (x, z, fx, fz) => {
     const base = Math.atan2(fz - z, fx - x)
     let hits = 0
     for (let i = -3; i <= 3; i++)
-      for (let d = 0.35; d < 1.15; d += 0.1)
-        if (solid[cell(x + Math.cos(base + i * 0.17) * d, z + Math.sin(base + i * 0.17) * d)]) {
+      for (let d = 0.35; d < 1.35; d += 0.1)
+        if (solid[cell(x + Math.cos(base + i * 0.25) * d, z + Math.sin(base + i * 0.25) * d)] || toLeaf(x + Math.cos(base + i * 0.25) * d, z + Math.sin(base + i * 0.25) * d) < 0.07) {
           hits += 1 - d / 1.4
           break
         }
     return hits / 5
   }
 
-  // where to stand in each room, and what to look at
-  const spots = new Map()
-  for (const r of model.rooms) {
-    if (['store', 'laundry', 'stairs'].includes(r.type) && r.id !== model.start) continue
-    if (r.area < (r.type === 'wardrobe' ? 4.2 : 2.2)) continue
+  /* ------------------------------ which rooms, in which order ------------------------------ */
+  const roomAt = (x, z) => model.rooms.find((r) => inRoom(r, x, z))
+  // rooms joined by a door or an opening, and through which one
+  const links = new Map(model.rooms.map((r) => [r.id, []]))
+  for (const o of model.openings) {
+    if (o.kind === 'window') continue
+    const c = (o.a + o.b) / 2
+    const d = o.t / 2 + 0.3
+    const [p, q] = o.axis === 'x' ? [roomAt(c, o.at - d), roomAt(c, o.at + d)] : [roomAt(o.at - d, c), roomAt(o.at + d, c)]
+    if (!p || !q || p === q) continue
+    links.get(p.id).push({ to: q, o, side: 1 }) // side: which way is "into q"
+    links.get(q.id).push({ to: p, o, side: -1 })
+  }
+  const focusOf = (r) => {
     const [x0, z0, x1, z1] = r.rect
     const fs = footprints.filter((q) => q.room === r.id).map((q) => q.f)
     let fx = (x0 + x1) / 2
@@ -73,64 +107,113 @@ export function planWalk(model, footprints) {
     if (fs.length) {
       const a = fs.map((f) => (f[2] - f[0]) * (f[3] - f[1]))
       const s = a.reduce((p, q) => p + q, 0)
-      fx = fs.reduce((p, f, i) => p + ((f[0] + f[2]) / 2) * a[i], 0) / s
-      fz = fs.reduce((p, f, i) => p + ((f[1] + f[3]) / 2) * a[i], 0) / s
-      fx = fx * 0.7 + ((x0 + x1) / 2) * 0.3
-      fz = fz * 0.7 + ((z0 + z1) / 2) * 0.3
+      fx = (fs.reduce((p, f, i) => p + ((f[0] + f[2]) / 2) * a[i], 0) / s) * 0.6 + fx * 0.4
+      fz = (fs.reduce((p, f, i) => p + ((f[1] + f[3]) / 2) * a[i], 0) / s) * 0.6 + fz * 0.4
     }
+    return [fx, fz]
+  }
+  const worth = (r) =>
+    !(['store', 'laundry', 'stairs'].includes(r.type) && r.id !== model.start) &&
+    r.area >= (r.type === 'wardrobe' ? 4.2 : 2.2) &&
+    // a space that is most of the floor and has no name of its own is a reading that leaked: never tour it
+    !(model.rooms.length > 4 && r.area > model.area * 0.42 && ['hall', 'terrace'].includes(r.type))
+
+  const startRoom =
+    (opts.from && (roomAt(...opts.from) || model.rooms.find((r) => r.type === 'stairs'))) ||
+    (model.entry && roomAt(model.entry.x - model.entry.nx * 0.5, model.entry.z - model.entry.nz * 0.5)) ||
+    model.rooms.find((r) => r.id === model.start) ||
+    [...model.rooms].filter(worth).sort((p, q) => (RANK[p.type] || 9) - (RANK[q.type] || 9) || q.area - p.area)[0]
+  if (!startRoom) return null
+
+  // like a person showing a home: from the door through the living spaces, then each bedroom with its own bath
+  // and dressing room, always to the nearest next room by the doors (never back and forth across the home)
+  const hops = (from) => {
+    const prev = new Map([[from.id, null]])
+    const q = [from]
+    for (let i = 0; i < q.length; i++)
+      for (const l of links.get(q[i].id))
+        if (!prev.has(l.to.id)) {
+          prev.set(l.to.id, { from: q[i], l })
+          q.push(l.to)
+        }
+    return prev
+  }
+  const PUBLIC = new Set(['hall', 'living', 'dining', 'kitchen', 'terrace', 'study', 'stairs'])
+  const order = [startRoom]
+  const enter = new Map() // room → the opening one comes in by
+  const left = new Set(model.rooms.filter((r) => r !== startRoom && worth(r)).map((r) => r.id))
+  let cur = startRoom
+  while (left.size) {
+    const tree = hops(cur)
+    const dist = (r) => {
+      let n = 0
+      for (let k = tree.get(r.id); k; k = tree.get(k.from.id)) n++
+      return tree.has(r.id) ? n : 99
+    }
+    const cands = model.rooms.filter((r) => left.has(r.id))
+    const pub = cands.filter((r) => PUBLIC.has(r.type) && dist(r) < 99)
+    // a bedroom's own bath and dressing room come right after it
+    const own = !PUBLIC.has(cur.type) && cands.filter((r) => ['bath', 'wc', 'wardrobe'].includes(r.type) && links.get(cur.id).some((l) => l.to === r))
+    const pool = own && own.length ? own : pub.length ? pub : cands
+    const next = pool.sort((p, q) => dist(p) - dist(q) || (RANK[p.type] || 10) - (RANK[q.type] || 10) || q.area - p.area)[0]
+    const way = tree.get(next.id)
+    if (way) enter.set(next.id, way.l)
+    order.push(next)
+    left.delete(next.id)
+    cur = next
+  }
+  /* ------------------------------ where to stand in each room ------------------------------ */
+  const small = (r) => r.area < 6.5 || Math.min(r.rect[2] - r.rect[0], r.rect[3] - r.rect[1]) < 1.9
+  const spotOf = (r) => {
+    let [fx, fz] = focusOf(r)
+    // in a small room look down its length from the door, not into the worktop or the wardrobe beside it
+    const e = enter.get(r.id)
+    if (e && small(r)) {
+      const [x0, z0, x1, z1] = r.rect
+      if (e.o.axis === 'x') fz = e.side > 0 ? z1 - 0.2 : z0 + 0.2
+      else fx = e.side > 0 ? x1 - 0.2 : x0 + 0.2
+      if (e.o.axis === 'x') fx = (x0 + x1) / 2
+      else fz = (z0 + z1) / 2
+    }
+    const cx = (r.rect[0] + r.rect[2]) / 2
+    const cz = (r.rect[1] + r.rect[3]) / 2
+    const free = (x, z, leaf = 0.55) => inRoom(r, x, z) && clear(cell(x, z)) >= 0.3 && toLeaf(x, z) > leaf
+    const l = enter.get(r.id)
+    let tries = []
+    if (l) {
+      // just inside the doorway one came through, a little further in for a large room
+      const c = (l.o.a + l.o.b) / 2
+      const n = l.side
+      const [dx, dz] = l.o.axis === 'x' ? [0, n] : [n, 0]
+      const [ox0, oz0] = l.o.axis === 'x' ? [c, l.o.at] : [l.o.at, c]
+      const deep = small(r) ? [0.45, 0.6, 0.3] : [Math.min(1.6, 0.35 * Math.hypot(fx - ox0, fz - oz0) + 0.6), 0.9, 1.3, 0.6]
+      for (const d of deep)
+        for (const side of [0, 0.25, -0.25, 0.5, -0.5]) {
+          const x = ox0 + dx * d + (l.o.axis === 'x' ? side : 0)
+          const z = oz0 + dz * d + (l.o.axis === 'x' ? 0 : side)
+          tries.push([x, z])
+        }
+    }
+    tries.push([(cx + fx) / 2, (cz + fz) / 2], [cx, cz])
+    // the first place that is clear and sees the room openly; then the best of the rest
+    for (const lim of [0.15, 0.3])
+      for (const [x, z] of tries) if (free(x, z, lim < 0.2 ? 0.55 : 0.35) && sees(x, z, fx, fz) && blocked(x, z, fx, fz) < lim) return { room: r, x, z, fx, fz, small: small(r) }
+    // somewhere free with a view, as close to the middle as possible
     let best = null
-    for (let z = z0 + 0.3; z < z1 - 0.2; z += RES * 2)
-      for (let x = x0 + 0.3; x < x1 - 0.2; x += RES * 2) {
-        const c = cell(x, z)
-        const cl = clear(c)
-        if (cl < 0.22 || !inRoom(r, x, z) || !sees(x, z, fx, fz)) continue
-        const score = Math.min(3.9, Math.hypot(x - fx, z - fz)) + Math.min(0.75, cl) * 2.4 - blocked(x, z, fx, fz) * 2.6
+    for (let z = r.rect[1] + 0.3; z < r.rect[3] - 0.2; z += RES * 2)
+      for (let x = r.rect[0] + 0.3; x < r.rect[2] - 0.2; x += RES * 2) {
+        if (!free(x, z, 0.3) || !sees(x, z, fx, fz)) continue
+        const score = -Math.hypot(x - cx, z - cz) - blocked(x, z, fx, fz) * 3
         if (!best || score > best.score) best = { x, z, score }
       }
-    // a small room is seen from its doorway, the way one looks into it in life
-    const small = r.area < 6.5 || Math.min(x1 - x0, z1 - z0) < 1.9
-    if (small)
-      for (const o of model.openings) {
-        if (o.kind !== 'door' && o.kind !== 'open') continue
-        const m = (o.a + o.b) / 2
-        for (const s of [1, -1]) {
-          const [x, z] = o.axis === 'x' ? [m, o.at + s * 0.16] : [o.at + s * 0.16, m]
-          if (!inRoom(r, ...(o.axis === 'x' ? [x, z + s * 0.2] : [x + s * 0.2, z])) || clear(cell(x, z)) < 0.2 || !sees(x, z, fx, fz)) continue
-          const score = Math.hypot(x - fx, z - fz) * 1.5 + 1 - blocked(x, z, fx, fz) * 2.6
-          if (!best || score > best.score) best = { x, z, score }
-        }
-      }
-    if (best) spots.set(r.id, { room: r, x: best.x, z: best.z, fx, fz, small })
+    return best && { room: r, x: best.x, z: best.z, fx, fz, small: small(r) }
   }
-  if (!spots.size) return null
+  // arriving up the stairs, the landing is passed through rather than toured
+  const visit = order.filter((r) => !(opts.from && r.type === 'stairs')).slice(0, order.length > 40 ? 18 : 16).map(spotOf).filter(Boolean)
+  if (!visit.length && !opts.to) return null
 
-  const path = (from, to) => astar(from, to, nx, nz, dist)
-
-  // order of the visit: public rooms first, then the private wing; always the nearest next
+  const path = (from, to) => astar(from, to, nx, nz, dist, RES)
   const start = model.entry
-  let at
-  const visit = []
-  const left = new Set(spots.keys())
-  const first = model.entry ? [...spots.values()].find((s) => inRoom(s.room, model.entry.x - model.entry.nx * 0.5, model.entry.z - model.entry.nz * 0.5)) : spots.get(model.start) || [...spots.values()].sort((a, b) => (RANK[a.room.type] || 9) - (RANK[b.room.type] || 9))[0]
-  at = start ? [start.x - start.nx * 0.6, start.z - start.nz * 0.6] : [first.x, first.z]
-  if (first) {
-    visit.push(first)
-    left.delete(first.room.id)
-    at = [first.x, first.z]
-  }
-  while (left.size && visit.length < 12) {
-    let pick = null
-    for (const id of left) {
-      const s = spots.get(id)
-      const rank = RANK[s.room.type] || 10
-      const group = rank <= 5 ? 0 : rank <= 10 ? 8 : 20
-      const cost = group + Math.hypot(s.x - at[0], s.z - at[1]) + (rank === 9 ? (Math.hypot(s.x - at[0], s.z - at[1]) < 5 ? -1 : 3) : rank * 0.25)
-      if (!pick || cost < pick.cost) pick = { s, cost }
-    }
-    visit.push(pick.s)
-    left.delete(pick.s.room.id)
-    at = [pick.s.x, pick.s.z]
-  }
 
   /* ---------------------------- camera samples ---------------------------- */
   const P = [] // { x, y, z, lx, ly, lz, room, stop }
@@ -143,50 +226,103 @@ export function planWalk(model, footprints) {
   const door = start ? [start.x + start.nx * 1.15, start.z + start.nz * 1.15] : [visit[0].x, visit[0].z]
   const inside = start ? [start.x - start.nx * 2, start.z - start.nz * 2] : [visit[0].fx, visit[0].fz]
   const ease = (t) => t * t * (3 - 2 * t)
-  for (let i = 0; i < 10; i++) push(aerial.x, aerial.y, aerial.z, cx, 0, cz, null, 'aerial')
-  for (let i = 1; i <= 34; i++) {
-    const t = ease(i / 34)
-    push(aerial.x + (door[0] - aerial.x) * t, aerial.y + (EYE - aerial.y) * t, aerial.z + (door[1] - aerial.z) * t, cx + (inside[0] - cx) * t, 1.35 * t, cz + (inside[1] - cz) * t, null)
+  /** from angle a towards b by k, the short way round */
+  const turn = (a, b, k) => {
+    let d = b - a
+    while (d > Math.PI) d -= 2 * Math.PI
+    while (d < -Math.PI) d += 2 * Math.PI
+    return a + d * k
   }
   let here = door
+  if (opts.from) {
+    // coming up the stairs: the walk starts where the flight ends, eyes still on the way up
+    here = opts.from
+    const [dx, dz] = opts.fromDir || [1, 0]
+    push(here[0], EYE, here[1], here[0] + dx * 2.4, EYE - 0.2, here[1] + dz * 2.4, null)
+  } else {
+    for (let i = 0; i < 10; i++) push(aerial.x, aerial.y, aerial.z, cx, 0, cz, null, 'aerial')
+    for (let i = 1; i <= 34; i++) {
+      const t = ease(i / 34)
+      push(aerial.x + (door[0] - aerial.x) * t, aerial.y + (EYE - aerial.y) * t, aerial.z + (door[1] - aerial.z) * t, cx + (inside[0] - cx) * t, 1.35 * t, cz + (inside[1] - cz) * t, null)
+    }
+  }
+  let look = [inside[0], inside[1]]
   for (const s of visit) {
     wide = 0
     const pts = path(cell(...here), cell(s.x, s.z))
     if (pts) {
-      const line = resample([here, ...pts.map(pos), [s.x, s.z]], 0.14)
+      const line = resample([here, ...pts.map(pos), [s.x, s.z]], 0.12)
+      const L = line.length
       line.forEach(([x, z], i) => {
-        const ahead = line[Math.min(line.length - 1, i + 11)]
-        const arrived = inRoom(s.room, x, z) || i > line.length - 10
-        const ax = ahead[0] - x
-        const az = ahead[1] - z
-        const al = Math.hypot(ax, az) || 1
-        // glance ahead while walking; settle on the room's focus once inside it
-        if (arrived) push(x, EYE, z, s.fx, 1.05, s.fz, s.room.id)
-        else push(x, EYE, z, x + (ax / al) * 2.2, 1.35, z + (az / al) * 2.2, null)
+        // eyes on the way ahead while walking, turning to the room as one arrives in it; turns are made by angle, never through the camera
+        const ahead = line[Math.min(L - 1, i + 14)]
+        const toAhead = Math.hypot(ahead[0] - x, ahead[1] - z) > 0.05 ? Math.atan2(ahead[1] - z, ahead[0] - x) : null
+        const last = P[P.length - 1]
+        const was = Math.atan2(last.lz - last.z, last.lx - last.x)
+        const toRoom = Math.atan2(s.fz - z, s.fx - x)
+        const k0 = i ? ease(Math.min(1, i / 18)) : 0
+        const k = ease(Math.max(0, Math.min(1, (i - (L - 22)) / 22)))
+        let ang = turn(was, toAhead ?? toRoom, k0)
+        ang = turn(ang, toRoom, k)
+        push(x, EYE, z, x + Math.cos(ang) * 2.4, 1.3 - 0.2 * k, z + Math.sin(ang) * 2.4, k > 0.5 ? s.room.id : null)
       })
-    } else {
-      // a room with no doorway drawn: lift over the walls instead of walking through them
-      for (let i = 1; i <= 26; i++) {
-        const t = ease(i / 26)
-        push(here[0] + (s.x - here[0]) * t, EYE + Math.sin(Math.PI * t) * (model.height + 1.6), here[1] + (s.z - here[1]) * t, s.fx, 0.9, s.fz, t > 0.8 ? s.room.id : null)
-      }
-    }
-    // a slow look around
+    } else continue // no way in on this drawing: better left out than flown into through a wall
+    // stand still and take the room in: one slow turn from one side to the other and back
     wide = s.small ? 1 : 0
     const base = Math.atan2(s.fz - s.z, s.fx - s.x)
-    const r = Math.max(1.6, Math.hypot(s.fx - s.x, s.fz - s.z))
-    const n = s.room.area > 9 ? 22 : 13
+    const r = Math.max(2.4, Math.hypot(s.fx - s.x, s.fz - s.z))
+    const swing = s.small ? 0.22 : s.room.area > 18 ? 0.55 : 0.4
+    const n = s.small ? 16 : s.room.area > 18 ? 34 : 26
     for (let i = 0; i < n; i++) {
-      const a = base + Math.sin((i / (n - 1)) * Math.PI * 2) * (s.small ? 0.16 : 0.3)
-      push(s.x, EYE, s.z, s.x + Math.cos(a) * r, 1.05, s.z + Math.sin(a) * r, s.room.id, i === 0 ? s.room.id : undefined)
+      const a = base + Math.sin((i / (n - 1)) * Math.PI * 2) * swing
+      push(s.x, EYE, s.z, s.x + Math.cos(a) * r, 1.1, s.z + Math.sin(a) * r, s.room.id, i === 0 ? s.room.id : undefined)
     }
     here = [s.x, s.z]
+    look = [s.fx, s.fz]
+  }
+  void look
+  // on to the foot of the stairs, to go up
+  if (opts.to) {
+    const pts = path(cell(...here), cell(...opts.to))
+    const line = resample([here, ...(pts ? pts.map(pos) : []), opts.to], 0.12)
+    const L = line.length
+    line.forEach(([x, z], i) => {
+      const ahead = line[Math.min(L - 1, i + 14)]
+      const last = P[P.length - 1]
+      const was = Math.atan2(last.lz - last.z, last.lx - last.x)
+      const toAhead = Math.hypot(ahead[0] - x, ahead[1] - z) > 0.05 ? Math.atan2(ahead[1] - z, ahead[0] - x) : was
+      const up = Math.atan2(opts.toDir[1], opts.toDir[0])
+      const k0 = i ? ease(Math.min(1, i / 18)) : 0
+      const k = ease(Math.max(0, Math.min(1, (i - (L - 18)) / 18)))
+      const ang = turn(turn(was, toAhead, k0), up, k)
+      push(x, EYE, z, x + Math.cos(ang) * 2.4, 1.3 + 0.5 * k, z + Math.sin(ang) * 2.4, null)
+    })
   }
   // round the corners, but never at the cost of brushing a wall
-  smooth(P, ['x', 'z'], 3, 2, (q) => q.y < EYE + 0.02, (x, z) => clear(cell(x, z)) >= 0.2)
-  smooth(P, ['lx', 'ly', 'lz'], 7, 3)
+  smooth(P, ['x', 'z'], 4, 3, (q) => q.y < EYE + 0.02, (x, z) => clear(cell(x, z)) >= 0.2)
+  // the gaze is smoothed as a direction (unwrapped angle), so it can never fold back through the camera
+  // (aerial frames keep their own look: they aim at the whole home)
+  let prevA = null
+  for (const q of P) {
+    const raw = Math.atan2(q.lz - q.z, q.lx - q.x)
+    let a = raw
+    if (prevA != null) {
+      while (a - prevA > Math.PI) a -= 2 * Math.PI
+      while (a - prevA < -Math.PI) a += 2 * Math.PI
+    }
+    q.ang = a
+    q.far = q.y > EYE + 0.6
+    prevA = a
+  }
+  smooth(P, ['ang', 'ly'], 10, 3, (q) => !q.far)
+  for (const q of P) {
+    if (q.far) continue
+    q.lx = q.x + Math.cos(q.ang) * 2.4
+    q.lz = q.z + Math.sin(q.ang) * 2.4
+  }
   smooth(P, ['wide'], 9, 2)
 
+  if (opts.raw) return { P, clearance: (q) => clear(cell(q.x, q.z)) }
   const last = P.length - 1
   const stops = []
   P.forEach((q, i) => {
@@ -195,7 +331,7 @@ export function planWalk(model, footprints) {
   return {
     stops,
     samples: P.length,
-    seconds: P.length * 0.105,
+    seconds: P.length * 0.11,
     sample(t, out) {
       const f = Math.max(0, Math.min(1, t)) * last
       const i = Math.min(last - 1, Math.floor(f))
@@ -248,7 +384,7 @@ function resample(pts, step) {
 }
 
 /** Grid A* that prefers the middle of rooms and doorways; a little body width, less if the plan is tight. */
-function astar(start, goal, nx, nz, dist) {
+function astar(start, goal, nx, nz, dist, RES) {
   for (const body of [0.26, 0.16]) {
     const r = search(start, goal, nx, nz, dist, body / RES)
     if (r) return r
@@ -318,4 +454,108 @@ function search(start, goal, nx, nz, dist, body) {
       }
   }
   return null
+}
+
+/** Samples → the walk object the scene uses (shared by one floor and a whole home). */
+function makeWalk(P, stops) {
+  const last = P.length - 1
+  return {
+    stops,
+    samples: P.length,
+    seconds: P.length * 0.11,
+    sample(t, out) {
+      const f = Math.max(0, Math.min(1, t)) * last
+      const i = Math.min(last - 1, Math.floor(f))
+      const u = f - i
+      const a = P[i]
+      const b = P[i + 1]
+      for (const k of ['x', 'y', 'z', 'lx', 'ly', 'lz', 'wide']) out[k] = a[k] + (b[k] - a[k]) * u
+      out.room = (u < 0.5 ? a : b).room
+      out.level = (u < 0.5 ? a : b).level
+      return out
+    },
+  }
+}
+
+/**
+ * One visit through every floor of a home: each floor room by room, then along to the stairs, up the flight,
+ * and on through the floor above. floors: [{ name, model, footprints }], at: [[dx, dz]] where each floor sits,
+ * lift: height from one floor to the next.
+ */
+export function planTour(floors, at, lift) {
+  const P = []
+  const stops = []
+  let from = null
+  let fromDir = null
+  for (let i = 0; i < floors.length; i++) {
+    const f = floors[i]
+    const up = floors[i + 1]
+    const stairs = f.model.rooms.find((r) => r.type === 'stairs')
+    const fl = stairs && up && up.model.rooms.some((r) => r.type === 'stairs') ? flight(stairs) : null
+    const part = planWalk(f.model, f.footprints, { raw: true, from, fromDir, to: fl?.low, toDir: fl && [fl.high[0] - fl.low[0], fl.high[1] - fl.low[1]].map((v, _, a) => v / Math.hypot(...a)) })
+    if (!part) break
+    const [dx, dz] = at[i]
+    const y = i * lift
+    const first = P.length
+    for (const q of part.P) {
+      if (q.stop && q.stop !== 'aerial') stops.push({ id: `${i}:${q.stop}`, i: P.length, name: f.model.rooms.find((r) => r.id === q.stop).name, floor: i })
+      P.push({ ...q, x: q.x + dx, z: q.z + dz, lx: q.lx + dx, lz: q.lz + dz, y: q.y + y, ly: q.ly + y, room: q.room && `${i}:${q.room}`, level: i })
+    }
+    // after the climb, the eyes turn from the stairs to where this floor's walk looks first
+    if (i > 0) pivot(P, first, 14)
+    if (!fl) break
+    // turn to face up the flight before taking the first step
+    turnInPlace(P, Math.atan2(fl.high[1] - fl.low[1], fl.high[0] - fl.low[0]), 16)
+    // up the flight: rising with the steps, looking up the stairs, then level again at the top
+    const [ax, az] = [fl.low[0] + dx, fl.low[1] + dz]
+    const [bx, bz] = [fl.high[0] + dx, fl.high[1] + dz]
+    const len = Math.hypot(bx - ax, bz - az)
+    const n = Math.max(24, Math.round((len / 0.12) * 1.5))
+    const [ux, uz] = [(bx - ax) / len, (bz - az) / len]
+    const ease = (t) => t * t * (3 - 2 * t)
+    for (let k = 1; k <= n; k++) {
+      const t = k / n
+      const e = ease(t)
+      const yy = y + 1.58 + lift * e
+      const pitch = Math.sin(Math.PI * t) * 0.9
+      P.push({ x: ax + (bx - ax) * e, z: az + (bz - az) * e, y: yy, lx: ax + (bx - ax) * e + ux * 2.4, lz: az + (bz - az) * e + uz * 2.4, ly: yy + pitch - 0.1, wide: 0, room: null, level: e > 0.6 ? i + 1 : i })
+    }
+    // the next floor starts here, in its own coordinates
+    const [nx, nz] = at[i + 1]
+    from = [bx - nx, bz - nz]
+    fromDir = [ux, uz]
+  }
+  if (P.length < 2) return null
+  const last = P.length - 1
+  return makeWalk(P, stops.map((s) => ({ ...s, t: s.i / last })))
+}
+
+const shortTurn = (a, b, k) => {
+  let d = b - a
+  while (d > Math.PI) d -= 2 * Math.PI
+  while (d < -Math.PI) d += 2 * Math.PI
+  return a + d * k
+}
+const angleOf = (q) => Math.atan2(q.lz - q.z, q.lx - q.x)
+/** Stand still and turn to face a direction. */
+function turnInPlace(P, to, n) {
+  const q = P[P.length - 1]
+  const a0 = angleOf(q)
+  for (let k = 1; k <= n; k++) {
+    const t = k / n
+    const a = shortTurn(a0, to, t * t * (3 - 2 * t))
+    P.push({ ...q, stop: undefined, lx: q.x + Math.cos(a) * 2.4, lz: q.z + Math.sin(a) * 2.4, ly: q.ly + (q.y + 0.2 - q.ly) * t })
+  }
+}
+/** Ease the gaze of the samples from index i on out of the direction of the sample before them. */
+function pivot(P, i, n) {
+  const a0 = angleOf(P[i - 1])
+  for (let k = 0; k < n && i + k < P.length; k++) {
+    const q = P[i + k]
+    const t = (k + 1) / (n + 1)
+    const a = shortTurn(a0, angleOf(q), t * t * (3 - 2 * t))
+    const d = Math.hypot(q.lx - q.x, q.lz - q.z) || 2.4
+    q.lx = q.x + Math.cos(a) * d
+    q.lz = q.z + Math.sin(a) * d
+  }
 }

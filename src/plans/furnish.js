@@ -8,9 +8,25 @@ import * as F from '../explorer/furniture.js'
  */
 const YAW = { n: 0, s: Math.PI, w: Math.PI / 2, e: -Math.PI / 2 }
 const OPP = { n: 's', s: 'n', w: 'e', e: 'w' }
+/** Where the flight of stairs in a stairs room runs: low end (first step) and high end (top), in metres. */
+export function flight(room) {
+  const [x0, z0, x1, z1] = room.rect
+  const R = [x0 + 0.1, z0 + 0.1, x1 - 0.1, z1 - 0.1]
+  const W = R[2] - R[0]
+  const D = R[3] - R[1]
+  if (W >= D) {
+    const w = Math.min(1.1, D - 0.1)
+    const z = R[3] - w / 2 - 0.03
+    return { low: [R[0] + 0.35, z], high: [R[2] - 0.35, z], width: w }
+  }
+  const w = Math.min(1.1, W - 0.1)
+  const x = R[2] - w / 2 - 0.03
+  return { low: [x, R[3] - 0.35], high: [x, R[1] + 0.35], width: w }
+}
+
 const hit = (a, b, m = 0) => a[0] < b[2] - m && a[2] > b[0] + m && a[1] < b[3] - m && a[3] > b[1] + m
 
-export function furnishRoom(g, M, room, openings, { H, rich, seed = 1 }) {
+export function furnishRoom(g, M, room, openings, { H, rich, seed = 1, upper = false }) {
   const [x0, z0, x1, z1] = room.rect
   const pad = 0.1
   const R = [x0 + pad, z0 + pad, x1 - pad, z1 - pad]
@@ -345,8 +361,22 @@ export function furnishRoom(g, M, room, openings, { H, rich, seed = 1 }) {
       if (depth[s] > 1.4) runAlong((l) => F.wardrobe(M, l, Math.min(2.5, H - 0.3)), s, 3, 0.8, 0.34, 0.7)
     },
     stairs() {
-      // a straight flight rising along the longer side
       const s = W >= D ? 'w' : 's'
+      if (upper) {
+        // upstairs the flight arrives through an opening in the floor: a glass balustrade round it
+        const w = Math.min(1.1, len[s] - 0.1)
+        const [x, z] = at(s, len[s] - w / 2 - 0.03, depth[s] / 2)
+        const t = new THREE.Group()
+        const run = depth[s] - 0.9
+        F.rb(t, 0.03, 1.0, run, M.glass, -w / 2, 0, 0.45, 0.002, { cast: false })
+        F.rb(t, 0.05, 0.05, run, M.bronze, -w / 2, 1.0, 0.45, 0.01)
+        t.position.set(x, 0, z)
+        t.rotation.y = YAW[s] + Math.PI
+        g.add(t)
+        occ.push(foot(s, len[s] - w / 2 - 0.03, depth[s] / 2, w + 0.1, depth[s] - 1.2))
+        return
+      }
+      // a straight flight rising along the longer side
       const run = depth[s]
       const w = Math.min(1.1, len[s] - 0.1)
       const n = Math.max(6, Math.round(run / 0.27))

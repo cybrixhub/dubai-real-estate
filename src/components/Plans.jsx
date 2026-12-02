@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { published } from '../plans/published.js'
+import { published, toListing } from '../plans/published.js'
 import { content, saved } from '../content/index.js'
 import PlanSvg from '../plans/PlanSvg.jsx'
 import PlanViewer, { loadScene } from '../plans/PlanViewer.jsx'
@@ -9,11 +9,38 @@ import '../plans/plans.css'
 /** Homes as floor plans (managed in the admin panel). 3D only loads once something is opened. */
 export default function Plans() {
   const c = content.plans
-  const listings = useMemo(() => published(saved.plans), [])
+  const all = useMemo(() => published(saved.plans), [])
+  const [full, setFull] = useState({}) // large plans, fetched when they are opened
+  const [floor, setFloor] = useState(0)
+  const listings = all.map((m) => full[m.id] || m)
   const [picked, setPicked] = useState(null)
   const [viewer, setViewer] = useState(null) // { model, start }
   const detail = useRef(null)
-  const open = (model, start) => setViewer({ model, start })
+  const ready = (m) => !m.lazy
+  const fetchFull = async (m) => {
+    if (ready(m)) return m
+    try {
+      const r = await fetch(`/api/plan/${m.id}`, { credentials: 'omit' })
+      const whole = r.ok && toListing(await r.json())
+      if (!whole) return null
+      setFull((q) => ({ ...q, [m.id]: whole }))
+      return whole
+    } catch {
+      return null
+    }
+  }
+  const pick = (m) => {
+    setFloor(0)
+    setPicked(picked === m.id ? null : m.id)
+    fetchFull(m)
+  }
+  const [busy, setBusy] = useState(false)
+  const open = async (m, start) => {
+    setBusy(true)
+    const model = await fetchFull(m)
+    setBusy(false)
+    if (model) setViewer({ model, start, floor })
+  }
 
   useEffect(() => {
     if (picked) detail.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -34,7 +61,7 @@ export default function Plans() {
         <div className="plans-grid">
           {listings.map((m) => (
             <Fragment key={m.id}>
-              <button className={`plan-card ${picked === m.id ? 'is-on' : ''}`} aria-expanded={picked === m.id} onClick={() => setPicked(picked === m.id ? null : m.id)}>
+              <button className={`plan-card ${picked === m.id ? 'is-on' : ''}`} aria-expanded={picked === m.id} onClick={() => pick(m)}>
                 <span className="plan-shot">
                   {m.cover ? <img src={m.cover} alt="" width="800" height="600" loading="lazy" decoding="async" /> : <span className="plan-cover-draw"><PlanSvg model={m} labels={false} /></span>}
                   {m.cover && (
@@ -52,7 +79,16 @@ export default function Plans() {
               {picked === m.id && (
                 <div className="plan-detail" ref={detail}>
                   <div className="plan-draw">
-                    <PlanSvg model={m} />
+                    {m.floors && (
+                      <div className="plan-floors" role="group" aria-label="Floor">
+                        {m.floors.map((f, i) => (
+                          <button key={i} aria-pressed={floor === i} onClick={() => setFloor(i)}>
+                            {f.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <PlanSvg model={m.floors ? { ...m.floors[floor]?.model, name: m.name } : m} />
                   </div>
                   <div className="plan-info">
                     <span className="eyebrow">
@@ -70,7 +106,7 @@ export default function Plans() {
                         <dd>Bedrooms</dd>
                       </div>
                       <div>
-                        <dt>{m.rooms.length}</dt>
+                        <dt>{m.spaces}</dt>
                         <dd>Spaces</dd>
                       </div>
                       <div>
@@ -80,10 +116,10 @@ export default function Plans() {
                     </dl>
                     {tier > 0 ? (
                       <div className="plan-cta">
-                        <button className="btn" onPointerEnter={loadScene} onFocus={loadScene} onClick={() => open(m, 'walk')}>
+                        <button className="btn" disabled={busy} onPointerEnter={loadScene} onFocus={loadScene} onClick={() => open(m, 'walk')}>
                           {c.button1} <span className="arrow" />
                         </button>
-                        <button className="btn btn--ghost" onPointerEnter={loadScene} onClick={() => open(m, 'model')}>
+                        <button className="btn btn--ghost" disabled={busy} onPointerEnter={loadScene} onClick={() => open(m, 'model')}>
                           {c.button2}
                         </button>
                       </div>
@@ -98,7 +134,7 @@ export default function Plans() {
           ))}
         </div>
       </div>
-      {viewer && <PlanViewer key={viewer.model.id} model={viewer.model} start={viewer.start} onClose={() => setViewer(null)} />}
+      {viewer && <PlanViewer key={viewer.model.id} model={viewer.model} start={viewer.start} floor={viewer.floor} onClose={() => setViewer(null)} />}
     </section>
   )
 }

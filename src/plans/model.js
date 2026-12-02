@@ -182,18 +182,32 @@ export function finish(m) {
   return m
 }
 
+const feet = (a, b) => (+a + Math.min(11, +b) / 12) * 0.3048
+
+/** One printed length (a dimension line): 30'  52'-6"  12.4 m  12400 → metres, or 0. */
+export function lengthFromLabel(s) {
+  const t = s.replace(/[’‘′°`]/g, "'").replace(/[”“″]/g, '"').trim()
+  let m = /^(\d{1,3})'\s*-?\s*(\d{1,2})?"?$/.exec(t)
+  if (m) return feet(m[1], m[2] || 0)
+  m = /^(\d{1,3}[.,]\d{1,2})\s*m?$/.exec(t) || /^(\d{1,3})\s*m$/.exec(t)
+  if (m) return +m[1].replace(',', '.')
+  m = /^(\d{1,3}[ ,]?\d{3})$/.exec(t)
+  return m ? +m[1].replace(/\D/g, '') / 1000 : 0
+}
+
 /** A printed size such as 9'-0" x 12'-0", 3.2 x 4.1 m or 3200 x 4100 → [a, b] in metres, or null. */
 export function sizeFromLabel(s) {
   const t = s.replace(/[’‘′°`]/g, "'").replace(/[”“″]/g, '"').replace(/[×X*]/g, 'x')
-  let m = /(\d{1,2})\D{0,3}[-.]\s*(\d{1,2})\D{0,3}x\s*(\d{1,2})\D{0,4}[-.]\s*(\d{1,2})(?!\d)/.exec(t)
-  const feet = (a, b) => (+a + Math.min(11, +b) / 12) * 0.3048
+  // 14'-3"x12'   13' x 12'   8'x4'-3"   (fractions of an inch are ignored)
+  let m = /(\d{1,3})'\s*-?\s*(\d{1,2})?[^x\d]{0,3}x\s*(\d{1,3})'\s*-?\s*(\d{1,2})?/.exec(t)
+  if (m) return [feet(m[1], m[2] || 0), feet(m[3], m[4] || 0)]
+  m = /(\d{1,2})\D{0,3}[-.]\s*(\d{1,2})\D{0,3}x\s*(\d{1,2})\D{0,4}[-.]\s*(\d{1,2})(?!\d)/.exec(t)
   if (m && /["'-]/.test(t)) return [feet(m[1], m[2]), feet(m[3], m[4])]
   m = /(\d{1,2}[.,]\d{1,2})\s*m?\s*x\s*(\d{1,2}[.,]\d{1,2})/.exec(t)
   if (m) return [+m[1].replace(',', '.'), +m[2].replace(',', '.')]
   m = /\b(\d{4,5})\s*(?:mm)?\s*x\s*(\d{4,5})\b/.exec(t)
   if (m) return [+m[1] / 1000, +m[2] / 1000]
-  m = /\b(\d{1,2})'\s*x\s*(\d{1,2})'/.exec(t)
-  return m ? [feet(m[1], 0), feet(m[2], 0)] : null
+  return null
 }
 
 /** "MASTER BEDROOM" → "Master bedroom", "BEDROOM #2" → "Bedroom 2" */
@@ -206,23 +220,23 @@ export function tidyLabel(s) {
 /** Room label text (as drawn on plans) → room type. */
 export function typeFromLabel(s) {
   const t = s.toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim()
-  if (!t || t.length > 24 || t.split(' ').length > 3) return null // a note, not a room name
+  if (!t || t.length > 26 || t.split(' ').length > 4 || /\b(plan|floor|section|elevation|scale|floor area|level|detail|note|north|total|sheet|from|to|down|shall|comply|refer|provide|minimum|steps?|equal|drawing no|project)\b/.test(t)) return null // a note, not a room name
   const rules = [
     [/\b(m ?bed|master|principal|primary)\b/, 'master'],
-    [/\b(bed|bedroom|bdrm|guest|maid|kids?)\b/, 'bed'],
-    [/\b(ens|ensuite|bath|bathroom|shower)\b/, 'bath'],
+    [/\b(bed|bedroom|bdrm|guest(?! room)|maid|servant|kids?|suite)\b/, 'bed'],
+    [/\b(ens|ensuite|bath|bathroom|shower|toilets?|ladies|gents|male|female)\b/, 'bath'],
     [/(\b(wc|powder|toilet|pdr|rest ?room)\b|w?ashroom)/, 'wc'],
     [/\b(w ?i ?r|w ?i ?c|walk in|robe|wardrobe|dressing|closet)\b/, 'wardrobe'],
     [/\b(kitchen|kitchenette|pantry|scullery)\b/, 'kitchen'],
     [/\b(din+ing|meals)\b/, 'dining'],
-    [/\b(living|lounge|family|majlis|rumpus|sitting|salon|media)\b/, 'living'],
-    [/\b(study|office|library)\b/, 'study'],
+    [/\b(living|lounge|family|majlis|rumpus|sitting|salon|media|drawing|d ?r(?= room)|tv|reception|waiting|guest room|great room|hall room|showroom|shop|retail)\b/, 'living'],
+    [/\b(study|office|library|cabin|meeting|conference|workstations?|manager|director|prayer|pooja|puja|classroom|clinic|consult\w*)\b/, 'study'],
     [/\b(l dry|ldry|laundry|utility|washer)\b/, 'laundry'],
-    [/\b(store|storage|linen|mud)\b/, 'store'],
+    [/\b(store|storage|linen|mud|lift|elevator|shaft|duct|electrical|server|plant|pump|lumber)\b/, 'store'],
     [/\b(garage|carport|parking)\b/, 'garage'],
-    [/\b(alfresco|balcony|terrace|patio|porch|deck|veranda)\b/, 'terrace'],
+    [/\b(alfresco|balcony|terrace|patio|porch|deck|veranda|verandah|open|o ?t ?s|courtyard|court|lawn|garden|sit ?out|lightwell|skylight)\b/, 'terrace'],
     [/\b(stairs?|staircase)\b/, 'stairs'],
-    [/\b(hall|hallway|entry|entrance|foyer|lobby|corridor|passage)\b/, 'hall'],
+    [/\b(hall|hallway|entry|entrance|foyer|lobby|corridor|passage|circulation|landing)\b/, 'hall'],
   ]
   return rules.find(([re]) => re.test(t))?.[1] || null
 }

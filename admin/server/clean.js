@@ -4,8 +4,8 @@ import { ROOM_TYPES } from '../../src/plans/model.js'
 
 /* Nothing reaches storage (and so the website) without passing through here: known fields only, typed and limited. */
 const str = (v, n = 120) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').slice(0, n) : '')
-const num = (v) => {
-  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 200) throw Object.assign(new Error('This plan has a measurement that is not valid'), { status: 400 })
+const num = (v, max = 400) => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > max) throw Object.assign(new Error('This plan has a measurement that is not valid'), { status: 400 })
   return Math.round(v * 1000) / 1000
 }
 const list = (v, max) => {
@@ -13,13 +13,13 @@ const list = (v, max) => {
   return v
 }
 const one = (v, set, or) => (set.includes(v) ? v : or)
-const rect = (v) => list(v, 4).map(num)
+const rect = (v) => list(v, 4).map((n) => num(n))
 
 function cleanModel(m) {
   if (!m || typeof m !== 'object') return null
   return {
-    walls: list(m.walls, 400).map((w) => ({ x0: num(w.x0), x1: num(w.x1), z0: num(w.z0), z1: num(w.z1), kind: one(w.kind, ['wall', 'rail'], 'wall') })),
-    openings: list(m.openings, 200).map((o) => ({
+    walls: list(m.walls, 4000).map((w) => ({ x0: num(w.x0), x1: num(w.x1), z0: num(w.z0), z1: num(w.z1), kind: one(w.kind, ['wall', 'rail'], 'wall') })),
+    openings: list(m.openings, 2500).map((o) => ({
       kind: one(o.kind, ['door', 'entry', 'window', 'slider', 'open'], 'door'),
       axis: one(o.axis, ['x', 'z'], 'x'),
       at: num(o.at),
@@ -29,17 +29,19 @@ function cleanModel(m) {
       ...(o.out ? { out: o.out > 0 ? 1 : -1 } : {}),
       ...(o.high ? { high: true } : {}),
     })),
-    rooms: list(m.rooms, 60).map((r) => ({
+    rooms: list(m.rooms, 400).map((r) => ({
       id: str(r.id, 20),
       type: one(r.type, Object.keys(ROOM_TYPES), 'hall'),
       name: str(r.name, 40),
-      area: num(r.area),
+      area: num(r.area, 1e5),
       rect: rect(r.rect),
-      tiles: list(r.tiles, 300).map(rect),
+      tiles: list(r.tiles, 400).map(rect),
     })),
     entry: m.entry ? { x: num(m.entry.x), z: num(m.entry.z), nx: num(m.entry.nx), nz: num(m.entry.nz) } : null,
     bounds: { x0: num(m.bounds?.x0), x1: num(m.bounds?.x1), z0: num(m.bounds?.z0), z1: num(m.bounds?.z1) },
-    area: num(m.area),
+    area: num(m.area, 1e6),
+    ...(typeof m.start === 'string' && m.start ? { start: str(m.start, 20) } : {}),
+    ...(m.upper === true ? { upper: true } : {}),
     height: Math.min(5, Math.max(2.4, num(m.height ?? 2.9))),
   }
 }
@@ -66,8 +68,9 @@ function cleanPlan(p) {
     cover: PICTURE.test(p.cover || '') ? p.cover : '',
   }
   if (!builtin) {
-    out.model = cleanModel(p.model)
-    if (!out.model || !out.model.rooms.length || !out.model.walls.length) throw Object.assign(new Error(`“${out.name}” has no plan`), { status: 400 })
+    const floors = Array.isArray(p.floors) && p.floors.length ? list(p.floors, 30) : [{ name: '', model: p.model }]
+    out.floors = floors.map((f, i) => ({ name: str(f?.name, 40) || `Floor ${i + 1}`, model: cleanModel(f?.model), ...(f?.suggested === true ? { suggested: true } : {}) }))
+    if (out.floors.some((f) => !f.model || !f.model.rooms.length || !f.model.walls.length)) throw Object.assign(new Error(`“${out.name}” has no plan`), { status: 400 })
   }
   return out
 }
@@ -78,5 +81,23 @@ export function cleanSite(s) {
   return { content: merge(DEFAULTS, s?.content), plans }
 }
 
+/* A large plan or a whole building would weigh on every visitor: the page gets its outline, the rest when it is opened. */
+const outline = (m) => ({
+  walls: m.walls,
+  openings: m.openings.filter((o) => o.kind !== 'open'),
+  rooms: m.rooms.map((r) => ({ ...r, tiles: [r.rect] })),
+  entry: null,
+  bounds: m.bounds,
+  area: m.area,
+  height: m.height,
+})
+function slim(p) {
+  const floors = p.floors || (p.model ? [{ name: '', model: p.model }] : [])
+  if (!floors.length || JSON.stringify(floors).length < 24000) return p
+  const { floors: _f, model: _m, ...info } = p
+  return { ...info, model: outline(floors[0].model), lazy: { area: floors.reduce((a, f) => a + f.model.area, 0), spaces: floors.reduce((a, f) => a + f.model.rooms.length, 0), floors: floors.length } }
+}
+
 /** What visitors receive: published plans only. */
-export const publicSite = (site) => (site ? { content: site.content, plans: site.plans.filter((p) => p.published) } : {})
+export const publicSite = (site) => (site ? { content: site.content, plans: site.plans.filter((p) => p.published).map(slim) } : {})
+export const publicPlan = (site, id) => site?.plans.find((p) => p.id === id && p.published) || null

@@ -4,6 +4,7 @@ import { homeMaterials } from './veneer.js'
 import { mergeStatic } from '../explorer/merge.js'
 import { furnishRoom } from './furnish.js'
 import { WET } from './model.js'
+import { grassTexture, stoneTexture } from '../three/materials.js'
 
 /*
  * Any floor-plan model → 3D. Two groups: `shell` (the bare home) and `decor` (furniture), merged per
@@ -22,7 +23,7 @@ function floorTile(parent, mat, [x0, z0, x1, z1], y, su, sv) {
   F.mesh(parent, geo, mat, cx, y, cz, { cast: false })
 }
 
-export function* buildHome(model, { rich = true } = {}) {
+export function* buildHome(model, { rich = true, bare = false } = {}) {
   const M = homeMaterials(model.palette)
   const H = model.height
   const B = model.bounds
@@ -33,8 +34,14 @@ export function* buildHome(model, { rich = true } = {}) {
   yield { p: 0.1, label: 'Laying the floors' }
 
   // slab
-  for (const r of model.rooms) for (const [x0, z0, x1, z1] of r.tiles) F.rb(shell, x1 - x0 + 0.2, 0.18, z1 - z0 + 0.2, M.stoneDark, (x0 + x1) / 2, -0.2, (z0 + z1) / 2, 0, { cast: false })
+  // upstairs, the flight comes up through an opening in the floor
+  const well = (r) => model.upper && r.type === 'stairs'
+  for (const r of model.rooms) if (!well(r)) for (const [x0, z0, x1, z1] of r.tiles) F.rb(shell, x1 - x0 + 0.2, 0.18, z1 - z0 + 0.2, M.stoneDark, (x0 + x1) / 2, -0.2, (z0 + z1) / 2, 0, { cast: false })
   for (const r of model.rooms) {
+    if (well(r)) {
+      for (const t of r.tiles) floorTile(shell, M.stoneDark, t, -1.2, 0.5, 0.5)
+      continue
+    }
     const wood = !WET.has(r.type) && !['kitchen', 'terrace', 'garage', 'store'].includes(r.type)
     const mat = wood ? M.floorWood : r.type === 'terrace' ? M.terraceTile : WET.has(r.type) ? M.bathFloor : M.stone
     for (const t of r.tiles) floorTile(shell, mat, t, 0, wood ? 1 / 14 : 0.5, wood ? 1 / 8 : 0.5)
@@ -98,6 +105,7 @@ export function* buildHome(model, { rich = true } = {}) {
     }
   }
   mergeStatic(shell)
+  if (bare) return { shell, decor, ceiling, footprints, bounds: B }
   yield { p: 0.55, label: 'Arranging the furniture' }
 
   // downlights: a few per room, part of the ceiling
@@ -112,11 +120,60 @@ export function* buildHome(model, { rich = true } = {}) {
 
   let n = 0
   for (const r of model.rooms) {
-    footprints.push(...furnishRoom(decor, M, r, model.openings, { H, rich, seed: ++n }).map((f) => ({ room: r.id, f })))
+    footprints.push(...furnishRoom(decor, M, r, model.openings, { H, rich, seed: ++n, upper: !!model.upper }).map((f) => ({ room: r.id, f })))
     yield { p: 0.55 + (0.35 * n) / model.rooms.length, label: 'Arranging the furniture' }
   }
   mergeStatic(decor)
   return { shell, decor, ceiling, footprints, bounds: B }
+}
+
+/** A house stands on its own ground (a garage, a porch, a front door at street level); an apartment is up in the air. */
+const onGround = (model, kind) => kind === 'garden' || (!model.upper && model.rooms.some((r) => r.type === 'garage' || (r.type === 'terrace' && /porch|lawn|garden|court|drive/i.test(r.name || ''))))
+
+/** The plot round a house, as seen from above: paving at the walls, lawn beyond, trees at the edge. */
+function plot(model) {
+  const g = new THREE.Group()
+  const B = model.bounds
+  const [cx, cz] = [(B.x0 + B.x1) / 2, (B.z0 + B.z1) / 2]
+  const [w, d] = [B.x1 - B.x0, B.z1 - B.z0]
+  const size = Math.max(w, d)
+  const lawnTex = grassTexture([Math.round(size / 2.5), Math.round(size / 2.5)])
+  const lawn = new THREE.MeshStandardMaterial({ map: lawnTex, color: '#b9c79a', roughness: 1 })
+  lawn.userData.ownsMaps = true
+  const L = new THREE.Mesh(new THREE.PlaneGeometry(size * 3.2, size * 3.2).rotateX(-Math.PI / 2), lawn)
+  L.position.set(cx, -0.235, cz)
+  L.receiveShadow = true
+  g.add(L)
+  const paveTex = stoneTexture('#d8cdbb', [Math.round((w + 5) / 1.2), Math.round((d + 5) / 1.2)], 1)
+  const pave = new THREE.MeshStandardMaterial({ map: paveTex, roughness: 0.9 })
+  pave.userData.ownsMaps = true
+  const P = new THREE.Mesh(new THREE.PlaneGeometry(w + 5, d + 5).rotateX(-Math.PI / 2), pave)
+  P.position.set(cx, -0.225, cz)
+  P.receiveShadow = true
+  g.add(P)
+  // a ring of trees, never on the paving
+  const trunk = new THREE.MeshStandardMaterial({ color: '#7b6248', roughness: 1 })
+  const leaf = new THREE.MeshStandardMaterial({ color: '#7f9a62', roughness: 0.95, flatShading: true })
+  trunk.userData.disposable = leaf.userData.disposable = true
+  const n = Math.max(8, Math.min(22, Math.round(size)))
+  let s = 11
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647)
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + rnd() * 0.3
+    const r = 1 + rnd() * 0.25
+    const x = cx + Math.cos(a) * (w / 2 + 4.5) * r
+    const z = cz + Math.sin(a) * (d / 2 + 4.5) * r
+    const h = 2.6 + rnd() * 2
+    const t = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, h * 0.45, 6), trunk)
+    t.position.set(x, h * 0.22 - 0.23, z)
+    t.castShadow = true
+    const c = new THREE.Mesh(new THREE.IcosahedronGeometry(h * 0.33, 0), leaf)
+    c.position.set(x, h * 0.62, z)
+    c.scale.y = 1.15
+    c.castShadow = true
+    g.add(t, c)
+  }
+  return g
 }
 
 /** What you see through the windows: a painted horizon, cheap enough to be free. */
@@ -159,13 +216,16 @@ export function buildOutside(kind, model) {
   tex.repeat.x = kind === 'garden' ? 2 : 1
   const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.BackSide, depthWrite: false, toneMapped: true })
   mat.userData.ownsMaps = true
-  const R = kind === 'garden' ? 46 : 150
+  // the horizon always stands well beyond the home, however large it is
+  const size = Math.max(B.x1 - B.x0, B.z1 - B.z0)
+  const R = kind === 'garden' ? Math.max(46, size * 2.4) : Math.max(150, size * 5)
   const band = new THREE.Mesh(new THREE.CylinderGeometry(R, R, R * 0.3, 48, 1, true), mat)
   band.position.set(cx, kind === 'garden' ? R * 0.14 : -R * 0.02, cz)
   band.renderOrder = -1
   g.add(band)
   const ground = new THREE.MeshStandardMaterial({ color: kind === 'garden' ? '#b3b88e' : '#d9ccb4', roughness: 1 })
   ground.userData.disposable = true
+  if (onGround(model, kind)) g.add(plot(model))
   const disc = new THREE.Mesh(new THREE.CircleGeometry(R, 48).rotateX(-Math.PI / 2), ground)
   disc.position.set(cx, kind === 'garden' ? -0.24 : -22, cz)
   disc.receiveShadow = kind === 'garden'

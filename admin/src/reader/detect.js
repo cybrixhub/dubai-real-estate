@@ -1,4 +1,5 @@
-import { finish, ROOM_TYPES, sizeFromLabel, tidyLabel, typeFromLabel } from '../../../src/plans/model.js'
+import { finish, lengthFromLabel, ROOM_TYPES, sizeFromLabel, tidyLabel, typeFromLabel } from '../../../src/plans/model.js'
+import { rasterLines, trimGlass, wallsFromLines } from './lines.js'
 
 /*
  * Reads a drawn floor plan (pixels) and returns the plan model. Pure and synchronous: runs in a worker.
@@ -9,12 +10,109 @@ import { finish, ROOM_TYPES, sizeFromLabel, tidyLabel, typeFromLabel } from '../
  */
 const CELL = 0.05
 
+/** → the best reading of one drawing. Several ways of drawing walls are tried; the one that explains the sheet best wins. */
 export function detectPlan(job) {
-  const model = detect(job)
-  // sizes printed in the rooms give the true scale: measure them against what was found, then read again
-  if (!job.coarse && !job.mPerPx && !job.widthM && model.fit && Math.abs(model.fit - 1) > 0.02 && model.fit > 0.4 && model.fit < 2.5) {
+  const { w, h } = job
+  const ink = inkOf(job, false)
+  const ways = []
+  const outline = (lines, colour) => {
+    const r = wallsFromLines(lines, { mPerPx: job.mPerPx, colour })
+    if (r.segs.length > 5) ways.push({ ...r, outline: true })
+  }
+  if (job.lines?.length > 30) {
+    outline(job.lines, false)
+    if (job.lines.some((l) => !l[4])) outline(job.lines, true)
+  }
+  let best = null
+  let problem = 'no-walls'
+  const attempt = (way) => {
     try {
-      return { ...detect({ ...job, scaleHint: model.scale * model.fit }), sized: true }
+      const m = fitted(job, ink, way)
+      if (!best || m.quality > best.quality) best = m
+    } catch (e) {
+      if (e.message === 'no-rooms') problem = 'no-rooms'
+    }
+  }
+  ways.forEach(attempt)
+  // exact CAD lines that already explain the sheet need no second opinion
+  if (!best || best.quality < 0.8) {
+    attempt({ solid: true })
+    if (!best || best.quality < 0.6) {
+      if (!job.lines?.length) {
+        ways.length = 0
+        outline(rasterLines(inkOf(job, true), w, h, Math.max(4, Math.round(Math.max(w, h) / 420))), true)
+        outline(rasterLines(ink, w, h, Math.max(4, Math.round(Math.max(w, h) / 420))), true)
+        ways.forEach(attempt)
+      }
+      if (!best || best.quality < 0.45) attempt({ solid: true, closed: true })
+    }
+  }
+  if (!best) throw new Error(problem)
+  if (best.quality < 0.2) throw new Error('unclear')
+  return best
+}
+
+/** Where the separate drawings on a sheet are: [[x0, y0, x1, y1]…] in pixels, the biggest first. */
+export function findDrawings(job) {
+  const ink = inkOf(job, false)
+  const sets = []
+  if (job.lines?.length > 30) sets.push(wallsFromLines(job.lines, { mPerPx: job.mPerPx }).segs)
+  try {
+    sets.push(solidWalls(ink, job.w, job.h, job.mPerPx, false))
+  } catch {
+    /* nothing solid on this sheet */
+  }
+  if (!job.lines?.length) sets.push(wallsFromLines(rasterLines(inkOf(job, true), job.w, job.h), {}).segs)
+  const out = []
+  for (const set of sets) {
+    if (set.length < 4) continue
+    const thick = median(set.map((s) => s.t))
+    const groups = clusters(join(set, thick), thick * 9)
+    const top = groups[0]?.len || 0
+    for (const g of groups) {
+      if (g.len < top * 0.18 || g.segs.length < 5) continue
+      const b = [Math.min(...g.segs.map((s) => s.x0)), Math.min(...g.segs.map((s) => s.y0)), Math.max(...g.segs.map((s) => s.x1)), Math.max(...g.segs.map((s) => s.y1))]
+      const [bw, bh] = [b[2] - b[0], b[3] - b[1]]
+      if (Math.min(bw, bh) < Math.max(job.w, job.h) * 0.06 || Math.max(bw, bh) / Math.min(bw, bh) > 9) continue
+      const area = (q) => (q[2] - q[0]) * (q[3] - q[1])
+      const same = out.find((q) => {
+        const ix = Math.min(q.box[2], b[2]) - Math.max(q.box[0], b[0])
+        const iy = Math.min(q.box[3], b[3]) - Math.max(q.box[1], b[1])
+        return ix > 0 && iy > 0 && ix * iy > 0.45 * Math.min(area(q.box), area(b))
+      })
+      if (same) same.box = [Math.min(same.box[0], b[0]), Math.min(same.box[1], b[1]), Math.max(same.box[2], b[2]), Math.max(same.box[3], b[3])]
+      else out.push({ box: b, len: g.len })
+    }
+  }
+  return out.sort((p, q) => (q.box[2] - q.box[0]) * (q.box[3] - q.box[1]) - (p.box[2] - p.box[0]) * (p.box[3] - p.box[1])).slice(0, 8).map((q) => q.box)
+}
+
+function inkOf({ data, w, h }, neutral) {
+  const ink = new Uint8Array(w * h)
+  for (let i = 0, p = 0; i < ink.length; i++, p += 4) {
+    const r = data[p], g = data[p + 1], b = data[p + 2]
+    const a = data[p + 3] / 255
+    const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) * a + 255 * (1 - a)
+    if (l < (neutral ? 190 : 178) && !(neutral && Math.max(r, g, b) - Math.min(r, g, b) > 48)) ink[i] = 1
+  }
+  return ink
+}
+
+/** Read once, compare with the printed sizes, and read again at the true scale. */
+function fitted(job, ink, way) {
+  const model = detect({ ...job, ink, way })
+  if (!job.mPerPx && !job.widthM && model.fit && Math.abs(model.fit - 1) > 0.02 && model.fit > 0.15 && model.fit < 6) {
+    try {
+      const again = detect({ ...job, ink, way, scaleHint: model.scale * model.fit })
+      return { ...again, sized: true }
+    } catch {
+      return model
+    }
+  }
+  // a sheet printed at another size than its "1:100" says: the sizes written in the rooms win
+  if (job.mPerPx && model.fitRooms && Math.abs(Math.log(model.fitRooms)) > 0.14 && model.rooms.filter((r) => r.size).length > 2) {
+    try {
+      return { ...detect({ ...job, ink, way, mPerPx: job.mPerPx * model.fitRooms }), sized: true }
     } catch {
       return model
     }
@@ -22,50 +120,81 @@ export function detectPlan(job) {
   return { ...model, sized: !!model.fit || !!job.mPerPx }
 }
 
-function detect({ data, w, h, mPerPx = 0, widthM = 0, scaleHint = 0, labels = [], coarse = false }) {
-  const ink = new Uint8Array(w * h)
-  for (let i = 0, p = 0; i < ink.length; i++, p += 4) {
-    const a = data[p + 3] / 255
-    const l = (0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2]) * a + 255 * (1 - a)
-    ink[i] = l < 178 ? 1 : 0
-  }
-  // solid walls first; if the plan draws walls as two thin lines, fill the space between them
-  // (opening first wipes out hatching, dimension lines, text and furniture: everything thinner than a wall)
+/** Solid strokes: opening first wipes out hatching, dimension lines, text and furniture. */
+function solidWalls(ink, w, h, mPerPx, closed) {
   const solid = [1, 2, 3].map((r) => strokes(open(ink, w, h, r), w, h))
   const [s1, s2, s3] = solid.map((s) => score(s, w, h))
-  const top = Math.max(s1, s2, s3)
   // a printed scale tells how thick a wall must be (thin partitions are ~90 mm)
   const byScale = mPerPx ? Math.max(1, Math.min(6, Math.floor(((0.085 / mPerPx - 1) / 2) * 0.85))) : 0
   let best = byScale ? solid[byScale - 1] || strokes(open(ink, w, h, byScale), w, h) : s3 > s2 * 0.8 && s3 > s1 * 0.4 ? solid[2] : s2 > s1 * 0.4 ? solid[1] : solid[0]
-  if (byScale ? score(best, w, h) < 0.8 : top < 2.2)
+  if (closed)
     for (const r of [2, 4, 6]) {
       const c = strokes(open(close(ink, w, h, r), w, h, 1), w, h)
       if (score(c, w, h) > score(best, w, h) * 1.25) best = c
     }
-  let segs = best
+  return best
+}
+
+function detect({ ink, way, w, h, mPerPx = 0, widthM = 0, scaleHint = 0, labels = [] }) {
+  let segs = way.outline ? way.segs.map((s) => ({ ...s })) : solidWalls(ink, w, h, mPerPx, way.closed)
   if (segs.length < 4) throw new Error('no-walls')
 
   let thick = median(segs.map((s) => s.t))
-  segs = cluster(join(segs, thick), coarse ? thick * 10 : mPerPx ? 3.6 / mPerPx : thick * 24)
+  segs = clusters(join(segs, thick), scaleHint || mPerPx ? 3.6 / (scaleHint || mPerPx) : thick * 24)[0].segs
+  // islands of furniture: short pieces that touch nothing
+  const parts = clusters(segs, way.outline ? way.main * 6 : 1e9)
+  const total = parts.reduce((a, g) => a + g.len, 0)
+  segs = parts.filter((g) => g.len > total * 0.03 || g.segs.length > 5).flatMap((g) => g.segs)
   if (segs.length < 4) throw new Error('no-walls')
+  if (way.outline) segs = trimGlass(segs)
   thick = median(segs.map((s) => s.t))
   const X0 = Math.min(...segs.map((s) => s.x0))
   const X1 = Math.max(...segs.map((s) => s.x1))
   const Z0 = Math.min(...segs.map((s) => s.y0))
   const Z1 = Math.max(...segs.map((s) => s.y1))
-  // first look at a whole sheet: only where the drawing is
-  if (coarse) return { box: [X0, Z0, X1, Z1] }
   let scale = mPerPx || scaleHint
   if (widthM) scale = widthM / (X1 - X0)
-  if (!scale) scale = 0.14 / thick
-  if ((X1 - X0) * scale > 60) scale = 60 / (X1 - X0)
+  if (!scale) scale = (way.outline ? 0.2 : 0.14) / thick
+  if ((X1 - X0) * scale > 200) scale = 200 / (X1 - X0)
   if ((X1 - X0) * scale < 3) scale = 3 / (X1 - X0)
 
-  const gaps = findGaps(segs, ink, w, h, thick, scale)
+  const gaps = findGaps(segs, ink, w, h, thick, scale, way.outline)
   const M = (v, o) => +((v - o) * scale).toFixed(3)
-  const walls = segs.map((s) => ({ x0: M(s.x0, X0), x1: M(s.x1, X0), z0: M(s.y0, Z0), z1: M(s.y1, Z0), kind: 'wall' }))
-  const openings = gaps.map((g) => ({ kind: g.kind, axis: g.axis, at: g.axis === 'x' ? M(g.at, Z0) : M(g.at, X0), a: g.axis === 'x' ? M(g.a, X0) : M(g.a, Z0), b: g.axis === 'x' ? M(g.b, X0) : M(g.b, Z0), t: Math.max(0.1, +(g.t * scale).toFixed(3)) }))
+  // glass drawn inside a wall is a window exactly where it was drawn
+  const panes = segs.filter((s) => s.glass).map((s) => ({ kind: 'window', glass: true, axis: s.dir ? 'z' : 'x', at: mid(s), a: lo(s), b: hi(s), t: s.t }))
+  let walls = segs.filter((s) => !s.glass).map((s) => ({ x0: M(s.x0, X0), x1: M(s.x1, X0), z0: M(s.y0, Z0), z1: M(s.y1, Z0), kind: 'wall' }))
+  let openings = [...gaps, ...panes].map((g) => ({ kind: g.kind, glass: g.glass, axis: g.axis, at: g.axis === 'x' ? M(g.at, Z0) : M(g.at, X0), a: g.axis === 'x' ? M(g.a, X0) : M(g.a, Z0), b: g.axis === 'x' ? M(g.b, X0) : M(g.b, Z0), t: Math.max(0.1, +(g.t * scale).toFixed(3)) }))
 
+  // what is already solid wall is not an opening: cut each opening back to what is really open
+  openings = openings.flatMap((o) => {
+    let parts = [[o.a, o.b]]
+    for (const q of walls) {
+      const [c0, c1, a, b] = o.axis === 'x' ? [q.z0, q.z1, q.x0, q.x1] : [q.x0, q.x1, q.z0, q.z1]
+      if (Math.min(c1, o.at + o.t / 2) - Math.max(c0, o.at - o.t / 2) < o.t * 0.5) continue
+      parts = parts.flatMap(([s, e]) => (b <= s || a >= e ? [[s, e]] : [[s, a], [b, e]].filter(([x, y]) => y - x > 0.3)))
+    }
+    return parts.map(([a, b]) => ({ ...o, a, b }))
+  })
+  // a window found both as glass and as a gap is one window
+  openings = openings.filter((o, i) => !openings.some((q, k) => k !== i && q.axis === o.axis && Math.abs(q.at - o.at) < 0.3 && Math.min(q.b, o.b) - Math.max(q.a, o.a) > 0.5 * (o.b - o.a) && (q.glass && !o.glass ? true : q.glass === o.glass && (q.b - q.a > o.b - o.a || (q.b - q.a === o.b - o.a && k < i)))))
+  // a doorway set back in a niche is found twice, on both lines of the niche: keep the narrower
+  openings = openings.filter(
+    (o) =>
+      o.kind !== 'door' ||
+      !openings.some((q) => {
+        if (q === o || q.kind !== 'door' || q.axis !== o.axis || Math.abs(q.at - o.at) < 0.12 || Math.abs(q.at - o.at) > 0.8) return false
+        const over = Math.min(q.b, o.b) - Math.max(q.a, o.a)
+        const [lq, lo] = [q.b - q.a, o.b - o.a]
+        return over > Math.min(lq, lo) * 0.7 && (lq < lo - 0.01 || (Math.abs(lq - lo) <= 0.01 && q.at < o.at))
+      })
+  )
+  // a short stub that leads nowhere is furniture, not a wall
+  const ends = (q) => (q.x1 - q.x0 > q.z1 - q.z0 ? [[q.x0, (q.z0 + q.z1) / 2], [q.x1, (q.z0 + q.z1) / 2]] : [[(q.x0 + q.x1) / 2, q.z0], [(q.x0 + q.x1) / 2, q.z1]])
+  const held = (q, [x, z]) =>
+    walls.some((o) => o !== q && x > o.x0 - 0.16 && x < o.x1 + 0.16 && z > o.z0 - 0.16 && z < o.z1 + 0.16) ||
+    openings.some((o) => (o.axis === 'x' ? x > o.a - 0.2 && x < o.b + 0.2 && Math.abs(z - o.at) < 0.3 : z > o.a - 0.2 && z < o.b + 0.2 && Math.abs(x - o.at) < 0.3))
+  const stub = (q) => way.outline && Math.max(q.x1 - q.x0, q.z1 - q.z0) < 1 && !ends(q).every((e) => held(q, e))
+  walls = walls.filter((q) => !stub(q))
   const marks = labels.map((l) => ({ ...l, x: M(l.x, X0), z: M(l.y, Z0), type: typeFromLabel(l.text) })).filter((l) => l.type)
   const sizes = labels.map((l) => ({ x: M(l.x, X0), z: M(l.y, Z0), size: sizeFromLabel(l.text) })).filter((l) => l.size)
   for (const m of marks) {
@@ -76,10 +205,12 @@ function detect({ data, w, h, mPerPx = 0, widthM = 0, scaleHint = 0, labels = []
   }
   // a washer and a dryer make a laundry of whatever the room is called
   const machines = labels.filter((l) => /^[WD]$/i.test(l.text.trim())).map((l) => ({ x: M(l.x, X0), z: M(l.y, Z0) }))
+  for (const s of way.stairs || []) {
+    const [x, z] = [M(s.x, X0), M(s.y, Z0)]
+    if (!marks.some((m) => m.type === 'stairs' && Math.hypot(m.x - x, m.z - z) < 2.5)) marks.push({ x, z, type: 'stairs', label: 'Stairs', drawn: true })
+  }
   const { rooms, inside, cuts } = findRooms(walls, openings, marks, machines, (X1 - X0) * scale, (Z1 - Z0) * scale)
   if (!rooms.length) throw new Error('no-rooms')
-  // mostly slivers: furniture or notes were taken for walls. Ask for a closer crop rather than build nonsense
-  if (rooms.length >= 5 && rooms.filter((r) => r.area > 4).length < rooms.length * 0.3) throw new Error('no-rooms')
 
   // strokes that enclose nothing (dimension lines, roofs, fences) are not part of the home
   const beside = (q) => {
@@ -100,7 +231,18 @@ function detect({ data, w, h, mPerPx = 0, widthM = 0, scaleHint = 0, labels = []
     const d = o.t / 2 + 0.22
     const [p, q] = o.axis === 'x' ? [inside(m, o.at - d), inside(m, o.at + d)] : [inside(o.at - d, m), inside(o.at + d, m)]
     if (!p && !q) continue
-    if (p && q) o.kind = o.b - o.a > 1.5 ? 'open' : 'door'
+    const outdoors = (x, z) => ['terrace'].includes(rooms.find((r) => r.tiles.some((t) => x > t[0] && x < t[2] && z > t[1] && z < t[3]))?.type)
+    const [P, Q] = o.axis === 'x' ? [outdoors(m, o.at - d), outdoors(m, o.at + d)] : [outdoors(o.at - d, m), outdoors(o.at + d, m)]
+    if (p && q && P !== Q) {
+      // onto a porch or patio: glass stays glass, a door is an outside door
+      if (o.kind !== 'window') {
+        o.kind = o.b - o.a > 1.5 ? 'slider' : 'entry'
+        o.out = Q ? 1 : -1
+        o.porch = true
+      }
+    } else if (p !== q && (P || Q) && o.kind === 'door') o.kind = 'open' // the porch's own edge
+    else if (p && q && o.glass) o.kind = 'window'
+    else if (p && q) o.kind = o.b - o.a > 1.5 ? 'open' : 'door'
     else if (o.kind === 'door') {
       o.kind = o.b - o.a > 1.5 ? 'slider' : 'entry'
       o.out = p ? 1 : -1
@@ -123,12 +265,61 @@ function detect({ data, w, h, mPerPx = 0, widthM = 0, scaleHint = 0, labels = []
     .map((o) => {
       const m = (o.a + o.b) / 2
       const r = o.axis === 'x' ? roomAt(m, o.at - o.out * 0.5) : roomAt(o.at - o.out * 0.5, m)
-      return { o, m, s: r ? { hall: 3, living: 2, dining: 1 }[r.type] || 0 : -1 }
+      return { o, m, s: r ? ({ hall: 3, living: 2, dining: 1 }[r.type] || 0) + (o.b - o.a > 1.05 ? 1.5 : 0) : -1 }
     })
     .sort((a, b) => b.s - a.s)[0]
+  // only one front door; the other doors onto a porch are ordinary doors
+  for (const o of doors) if (o !== front?.o && o.porch) o.kind = 'door'
+  for (const o of kept) {
+    delete o.porch
+    delete o.glass
+  }
   const entry = front ? (front.o.axis === 'x' ? { x: front.m, z: front.o.at, nx: 0, nz: front.o.out } : { x: front.o.at, z: front.m, nx: front.o.out, nz: 0 }) : null
-  return { ...finish({ rooms, walls: home, openings: kept, entry }), scale, fit: fitOf(rooms), box: [X0, Z0, X1, Z1], labelled: marks.length > 0 }
+  const model = finish({ rooms, walls: home, openings: kept, entry })
+  const box = { w: (X1 - X0) * scale, d: (Z1 - Z0) * scale }
+  return { ...model, quality: judge(model, marks, walls.length, box), scale, fitRooms: fitOf(rooms), fit: bestFit(fitOf(rooms), mPerPx ? 0 : overall(labels, [X0, Z0, X1, Z1], scale)), box: [X0, Z0, X1, Z1], labelled: marks.length > 0 }
 }
+
+/** 0..1: how well the reading explains the sheet */
+function judge(m, marks, strokes, box) {
+  const named = marks.filter((l) => !l.drawn)
+  const hit = new Set()
+  let placed = 0
+  for (const l of named) {
+    const r = m.rooms.find((q) => q.label === l.label && !hit.has(q) && l.x > q.rect[0] - 2 && l.x < q.rect[2] + 2 && l.z > q.rect[1] - 2 && l.z < q.rect[3] + 2)
+    if (r) {
+      hit.add(r)
+      placed++
+    }
+  }
+  const covered = Math.min(1, m.rooms.reduce((a, r) => a + r.area, 0) / (box.w * box.d) / 0.8)
+  const good = m.rooms.filter((r) => r.area > 2.2).length / m.rooms.length
+  const kept = Math.min(1, m.walls.length / Math.max(1, strokes))
+  const sized = m.rooms.filter((r) => r.size && !r.part)
+  const close = sized.filter((r) => Math.abs(Math.log(r.area / (r.size[0] * r.size[1]))) < 0.35).length
+  const named01 = named.length > 2 ? placed / named.length : 0.5
+  const sized01 = sized.length > 1 ? close / sized.length : 0.5
+  // many little walls and gaps per room: hatching, furniture or notes were taken for walls
+  const calm = Math.min(1, (m.rooms.length * 5 + 6) / (m.walls.length + 1)) * Math.min(1, (m.rooms.length * 3.2 + 4) / (m.openings.length + 1))
+  return 0.34 * named01 + 0.12 * sized01 + 0.2 * covered + 0.13 * good + 0.05 * kept + 0.16 * calm
+}
+
+/** The drawing's own overall dimension (30' along the top) ÷ what was measured. */
+function overall(labels, [x0, y0, x1, y1], scale) {
+  const all = []
+  for (const l of labels) {
+    const v = lengthFromLabel(l.text)
+    if (v < 3 || v > 300) continue
+    const beyondY = l.y < y0 || l.y > y1
+    const beyondX = l.x < x0 || l.x > x1
+    if (beyondY && !beyondX && Math.abs(l.x - (x0 + x1) / 2) < (x1 - x0) * 0.1) all.push(v / ((x1 - x0) * scale))
+    else if (beyondX && !beyondY && Math.abs(l.y - (y0 + y1) / 2) < (y1 - y0) * 0.1) all.push(v / ((y1 - y0) * scale))
+  }
+  return all.length ? Math.max(...all) : 0
+}
+
+/** the overall dimension is the more exact one, when the rooms agree with it */
+const bestFit = (rooms, all) => (rooms && all && Math.abs(Math.log(rooms / all)) > 0.14 ? rooms : all || rooms)
 
 /** printed size ÷ measured size, over every enclosed room that has one */
 function fitOf(rooms) {
@@ -310,7 +501,7 @@ function join(segs, thick) {
   for (const dir of [0, 1]) {
     const list = segs.filter((s) => s.dir === dir && s.t < thick * 4 && s.t > thick * 0.4).sort((a, b) => lo(a) - lo(b))
     for (const s of list) {
-      const m = out.find((o) => o.dir === dir && Math.abs(mid(o) - mid(s)) < Math.max(o.t, s.t) * 0.75 && lo(s) - hi(o) < thick * 0.9 && hi(s) > lo(o))
+      const m = out.find((o) => o.dir === dir && !o.glass === !s.glass && Math.abs(mid(o) - mid(s)) < Math.max(o.t, s.t) * 0.75 && lo(s) - hi(o) < thick * 0.9 && hi(s) > lo(o))
       if (!m) {
         out.push({ ...s })
         continue
@@ -331,8 +522,8 @@ function join(segs, thick) {
   return out
 }
 
-/** The biggest group of strokes that belong together (titles, logos and scales fall away). */
-function cluster(segs, reach) {
+/** Groups of strokes that belong together, the biggest first (titles, logos and scales fall away). */
+function clusters(segs, reach) {
   const parent = segs.map((_, i) => i)
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])))
   for (let i = 0; i < segs.length; i++)
@@ -341,14 +532,18 @@ function cluster(segs, reach) {
       const b = segs[j]
       if (a.x0 - reach < b.x1 && b.x0 - reach < a.x1 && a.y0 - reach < b.y1 && b.y0 - reach < a.y1) parent[find(i)] = find(j)
     }
-  const total = new Map()
-  segs.forEach((s, i) => total.set(find(i), (total.get(find(i)) || 0) + s.len))
-  const top = [...total].sort((a, b) => b[1] - a[1])[0][0]
-  return segs.filter((_, i) => find(i) === top)
+  const groups = new Map()
+  segs.forEach((s, i) => {
+    const k = find(i)
+    if (!groups.has(k)) groups.set(k, { segs: [], len: 0 })
+    groups.get(k).segs.push(s)
+    groups.get(k).len += s.len
+  })
+  return [...groups.values()].sort((a, b) => b.len - a.len)
 }
 
 /** Openings: gaps between collinear walls, and between a wall's end and the wall it points at. */
-function findGaps(segs, ink, w, h, thick, scale) {
+function findGaps(segs, ink, w, h, thick, scale, outline) {
   const out = []
   const doorMax = 1.5 / scale
   const winMax = 4.6 / scale
@@ -399,11 +594,19 @@ function findGaps(segs, ink, w, h, thick, scale) {
             if (mid(s) < A[0] - 2 || mid(s) > A[1] + 2) continue
           }
           const near = dir ? (end > 0 ? o.y0 : o.y1) : end > 0 ? o.x0 : o.x1
+          const far = dir ? (end > 0 ? o.y1 : o.y0) : end > 0 ? o.x1 : o.x0
+          if ((far - from) * end < 2) continue // already through this one
           const g = (near - from) * end
           if (g > -thick && (!cross || g < cross.g)) cross = { g, to: near }
         }
         const pick = next && (!cross || next.g <= cross.g + thick) ? { ...next, line: true } : cross
         if (!pick) continue
+        // a wall that ends by turning a corner does not go on as a doorway in its old direction
+        if (outline && !pick.line && pick.g > tiny) {
+          const [ex, ey] = dir ? [mid(s), from] : [from, mid(s)]
+          const turns = segs.some((o) => o.dir !== dir && ex > o.x0 - 2 && ex < o.x1 + 2 && ey > o.y0 - thick * 0.6 && ey < o.y1 + thick * 0.6 && o.len > o.t * 1.4)
+          if (turns) continue
+        }
         if (pick.g <= tiny) {
           // just a drawing gap: close it
           if (!pick.line && pick.g > 0) {
@@ -464,6 +667,37 @@ function findRooms(walls, openings, marks, machines, W, D) {
     }
     comps.push(cells)
   }
+  // printed names that fell outside every room belong to open areas (a porch, a balcony): the outline of the home closes them
+  const spot = (l) => (Math.floor(l.z / CELL) + pad) * nx + Math.floor(l.x / CELL) + pad
+  const lost = marks.filter((l) => l.x > 0 && l.z > 0 && l.x < W && l.z < D && !id[spot(l)] && !solid[spot(l)])
+  if (lost.length) {
+    const X1 = Math.round(W / CELL) + pad
+    const Z1 = Math.round(D / CELL) + pad
+    for (const l of lost) {
+      const s = spot(l)
+      if (id[s]) continue
+      const n = comps.length + 1
+      const cells = [s]
+      id[s] = n
+      for (let q = 0; q < cells.length; q++) {
+        const p = cells[q]
+        for (const c of [p - 1, p + 1, p - nx, p + nx]) {
+          const x = c % nx
+          const z = (c / nx) | 0
+          if (x < pad || z < pad || x >= X1 || z >= Z1 || solid[c] || id[c]) continue
+          id[c] = n
+          cells.push(c)
+        }
+      }
+      // a drawing that never closed is one big leak, not a porch
+      if (cells.length * CELL * CELL > W * D * 0.6) {
+        for (const c of cells) id[c] = 0
+        continue
+      }
+      cells.outdoors = true
+      comps.push(cells)
+    }
+  }
   const pos = (p) => [((p % nx) - pad + 0.5) * CELL, (Math.floor(p / nx) - pad + 0.5) * CELL]
   const rooms = []
   const cuts = []
@@ -485,6 +719,9 @@ function findRooms(walls, openings, marks, machines, W, D) {
     let ms = marks.filter((l) => set.has((Math.floor(l.z / CELL) + pad) * nx + Math.floor(l.x / CELL) + pad))
     // built-in robes and cupboards never name a room that has a real name
     if (ms.some((l) => !['wardrobe', 'store'].includes(l.type))) ms = ms.filter((l) => !['wardrobe', 'store'].includes(l.type))
+    // a drawn flight belongs to the printed word "stairs" of the same space, and is one staircase however often it is drawn
+    if (ms.some((l) => l.type === 'stairs' && !l.drawn)) ms = ms.filter((l) => l.type !== 'stairs' || !l.drawn)
+    ms = ms.filter((l, i) => !l.drawn || ms.findIndex((k) => k.drawn) === i)
     // one label per kind; storage words next to a bigger use are ignored
     ms = ms.filter((l, i) => ms.findIndex((k) => k.type === l.type && Math.hypot(k.x - l.x, k.z - l.z) < 2.5) === i)
     if (ms.length > 1 && cells.length * CELL * CELL > 9) {
@@ -523,16 +760,17 @@ function findRooms(walls, openings, marks, machines, W, D) {
       split(cells, ms)
     } else {
       const has = (l) => set.has((Math.floor(l.z / CELL) + pad) * nx + Math.floor(l.x / CELL) + pad)
-      const type = ms[0] && !(ms[0].type === 'store' && cells.length * CELL * CELL > 6) ? ms[0].type : null
+      const type = ms[0] && !(ms[0].type === 'store' && cells.length * CELL * CELL > (/stor/i.test(ms[0].text || '') ? 80 : 6)) ? ms[0].type : null
       addRoom(cells, type && machines.some(has) && type !== 'kitchen' ? 'laundry' : type, type && ms[0], false)
     }
   }
   guess(rooms, marks.length > 2)
   rooms.sort((a, b) => b.area - a.area)
   rooms.forEach((r, i) => {
-    seen[r.type] = (seen[r.type] || 0) + 1
+    const key = r.label || r.type
+    seen[key] = (seen[key] || 0) + 1
     r.id = `r${i}`
-    r.name = r.label || ROOM_TYPES[r.type] + (seen[r.type] > 1 ? ` ${seen[r.type]}` : '')
+    r.name = r.label ? r.label + (seen[key] > 1 ? ` ${seen[key]}` : '') : ROOM_TYPES[r.type] + (seen[r.type] > 1 ? ` ${seen[r.type]}` : '')
   })
   const inside = (x, z) => {
     const i = (Math.floor(z / CELL) + pad) * nx + Math.floor(x / CELL) + pad

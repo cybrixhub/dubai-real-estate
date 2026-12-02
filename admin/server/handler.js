@@ -1,6 +1,6 @@
 import * as auth from './auth.js'
 import * as store from './store.js'
-import { cleanSite, publicSite } from './clean.js'
+import { cleanSite, publicPlan, publicSite } from './clean.js'
 
 /*
  * The whole API. Public: GET /api/content, GET /api/media/<file>. Everything under /api/admin needs a session,
@@ -62,6 +62,12 @@ export default async function handler(req, res) {
       const { site } = await store.latest()
       const cache = process.env.VERCEL ? 'public, max-age=0, s-maxage=20, stale-while-revalidate=86400' : 'no-store'
       return send(200, publicSite(site), { 'Cache-Control': cache })
+    }
+    if (path.startsWith('/api/plan/') && get) {
+      const { site } = await store.latest()
+      const plan = publicPlan(site, path.slice('/api/plan/'.length))
+      const cache = process.env.VERCEL ? 'public, max-age=60, s-maxage=20, stale-while-revalidate=3600' : 'no-store'
+      return plan ? send(200, plan, { 'Cache-Control': cache }) : send(404, { error: 'Not found' })
     }
     if (path.startsWith('/api/media/') && get) {
       const m = await store.readMedia(path.slice('/api/media/'.length))
