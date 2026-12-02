@@ -276,12 +276,16 @@ export function furnishRoom(g, M, room, openings, { H, rich, seed = 1, upper = f
       }
       if (head) {
         const a = ha
-        drop(F.rug(M, w + 1.3, l * 0.75), head, a, l * 0.85)
         for (const s of [-1, 1]) place(() => F.nightstand(M), head, a + s * (w / 2 + 0.36), 0.28, 0.58, 0.46)
+        // room to walk round the bed: nothing tall goes at its foot or right beside it
+        keep.push(foot(head, a, l + 0.14 + 0.35, w + 0.15, 0.7))
+        for (const sd of [-1, 1]) keep.push(foot(head, a + sd * (w / 2 + 0.36 + 0.3), (l + 0.25) / 2 + 0.45, 0.55, l - 0.6))
+        drop(F.rug(M, w + 1.3, l * 0.75), head, a, l * 0.85)
         if (L(head) > 1.5) art(head, 1.0, 0.9, 1.65, a)
         if (rich && depth[head] > l + 1.7) place(() => F.bench(M, w * 0.75), head, a, l + 0.6, w * 0.75, 0.5)
       }
-      ranked().find((q) => q !== head && L(q) > 1.2 && runAlong((l) => F.wardrobe(M, l, Math.min(2.6, H - 0.25)), q, W * D < 15 ? 1.7 : 3, 1.1, 0.34, 0.7))
+      // wardrobes go on a wall without a door first: beside a door they are the first thing one walks into
+      ;[...ranked().filter((q) => !block[q].length), ...ranked().filter((q) => block[q].length)].find((q) => q !== head && L(q) > 1.2 && runAlong((l) => F.wardrobe(M, l, Math.min(2.6, H - 0.25)), q, W * D < 15 ? 1.7 : 3, 1.1, 0.34, 0.7))
       if (W * D > 15) corner(() => F.armchair(M, M.accent), 0.95)
       corner(() => F.plant(M, 0.8, seed + 5), 0.55)
       curtains()
@@ -359,6 +363,35 @@ export function furnishRoom(g, M, room, openings, { H, rich, seed = 1, upper = f
     store() {
       const s = ranked()[0]
       if (depth[s] > 1.4) runAlong((l) => F.wardrobe(M, l, Math.min(2.5, H - 0.3)), s, 3, 0.8, 0.34, 0.7)
+      else {
+        // a cupboard: open shelves with boxes and folded linen, so it reads as what it is
+        // (placed against the back wall even where the door's clearance would forbid a cupboard in a room)
+        const back = ['n', 's', 'w', 'e'].filter((q) => !block[q].length).sort((p, q) => len[q] - len[p])[0] || s
+        const l = Math.min(len[back] - 0.1, 1.6)
+        const d = Math.min(0.42, depth[back] * 0.55)
+        if (l > 0.5 && d > 0.2) {
+          drop(
+            (() => {
+              const k = new THREE.Group()
+              for (let i = 0; i < 5; i++) F.rb(k, l, 0.025, d, M.joinery, 0, 0.12 + i * 0.42, 0, 0.004)
+              for (const x of [-l / 2, l / 2]) F.rb(k, 0.025, 1.9, d, M.joinery, x, 0.1, 0, 0.004)
+              let q = 3
+              for (let i = 0; i < 4; i++)
+                for (let j = 0; j < Math.floor(l / 0.34); j++) {
+                  q = (q * 37) % 11
+                  if (q % 3 === 0) continue
+                  const w = 0.24 + (q % 4) * 0.02
+                  F.rb(k, w, 0.2 + (q % 3) * 0.04, d * 0.8, q % 2 ? M.linen : M.stone, -l / 2 + 0.2 + j * 0.34, 0.145 + i * 0.42, 0, 0.01)
+                }
+              return k
+            })(),
+            back,
+            len[back] / 2,
+            d / 2 + 0.02
+          )
+          occ.push(foot(back, len[back] / 2, d / 2 + 0.02, l, d))
+        }
+      }
     },
     stairs() {
       const s = W >= D ? 'w' : 's'

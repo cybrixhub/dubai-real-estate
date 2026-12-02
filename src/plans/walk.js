@@ -75,16 +75,21 @@ export function planWalk(model, footprints, opts = {}) {
   }
   /** 0..1: how much of the view straight ahead is taken up by something close (a wardrobe, a wall) */
   const blocked = (x, z, fx, fz) => {
+    // nine rays across the whole width of the picture (the walkthrough lens is wide)
     const base = Math.atan2(fz - z, fx - x)
     let hits = 0
-    for (let i = -3; i <= 3; i++)
-      for (let d = 0.35; d < 1.35; d += 0.1)
-        if (solid[cell(x + Math.cos(base + i * 0.25) * d, z + Math.sin(base + i * 0.25) * d)] || toLeaf(x + Math.cos(base + i * 0.25) * d, z + Math.sin(base + i * 0.25) * d) < 0.07) {
-          hits += 1 - d / 1.4
+    for (let i = -4; i <= 4; i++)
+      for (let d = 0.3; d < 1.6; d += 0.1) {
+        const px = x + Math.cos(base + i * 0.26) * d
+        const pz = z + Math.sin(base + i * 0.26) * d
+        if (solid[cell(px, pz)] || toLeaf(px, pz) < 0.07) {
+          hits += (1 - d / 1.7) * (i === 0 ? 2 : 1)
           break
         }
+      }
     return hits / 5
   }
+
 
   /* ------------------------------ which rooms, in which order ------------------------------ */
   const roomAt = (x, z) => model.rooms.find((r) => inRoom(r, x, z))
@@ -113,8 +118,9 @@ export function planWalk(model, footprints, opts = {}) {
     return [fx, fz]
   }
   const worth = (r) =>
-    !(['store', 'laundry', 'stairs'].includes(r.type) && r.id !== model.start) &&
-    r.area >= (r.type === 'wardrobe' ? 4.2 : 2.2) &&
+    !(r.type === 'stairs' && r.id !== model.start && (opts.from || opts.to)) &&
+    // cupboards smaller than a person can stand in are seen from the room they open off, not as stops of their own
+    r.area >= (['store', 'wardrobe'].includes(r.type) ? 2.4 : 0.9) &&
     // a space that is most of the floor and has no name of its own is a reading that leaked: never tour it
     !(model.rooms.length > 4 && r.area > model.area * 0.42 && ['hall', 'terrace'].includes(r.type))
 
@@ -170,25 +176,34 @@ export function planWalk(model, footprints, opts = {}) {
     const e = enter.get(r.id)
     if (e && small(r)) {
       const [x0, z0, x1, z1] = r.rect
-      if (e.o.axis === 'x') fz = e.side > 0 ? z1 - 0.2 : z0 + 0.2
-      else fx = e.side > 0 ? x1 - 0.2 : x0 + 0.2
-      if (e.o.axis === 'x') fx = (x0 + x1) / 2
-      else fz = (z0 + z1) / 2
+      let [ex, ez] = [(x0 + x1) / 2, (z0 + z1) / 2]
+      if (e.o.axis === 'x') ez = e.side > 0 ? z1 - 0.2 : z0 + 0.2
+      else ex = e.side > 0 ? x1 - 0.2 : x0 + 0.2
+      const has = footprints.some((q) => q.room === r.id)
+      fx = has ? (fx + ex) / 2 : ex
+      fz = has ? (fz + ez) / 2 : ez
     }
     const cx = (r.rect[0] + r.rect[2]) / 2
     const cz = (r.rect[1] + r.rect[3]) / 2
-    const free = (x, z, leaf = 0.55) => inRoom(r, x, z) && clear(cell(x, z)) >= 0.3 && toLeaf(x, z) > leaf
+    const free = (x, z, leaf = 0.55, room = 0.3) => inRoom(r, x, z) && clear(cell(x, z)) >= room && toLeaf(x, z) > leaf
     const l = enter.get(r.id)
     let tries = []
+    if (l && r.area < 2.4) {
+      const c = (l.o.a + l.o.b) / 2
+      const [x, z] = l.o.axis === 'x' ? [c, l.o.at - l.side * 0.75] : [l.o.at - l.side * 0.75, c]
+      const [x2, z2] = l.o.axis === 'x' ? [c, l.o.at - l.side * 0.45] : [l.o.at - l.side * 0.45, c]
+      const [ix, iz] = l.o.axis === 'x' ? [c, l.o.at + l.side * 0.6] : [l.o.at + l.side * 0.6, c]
+      for (const [px, pz] of [[x, z], [x2, z2]]) if (clear(cell(px, pz)) >= 0.15) return { room: r, x: px, z: pz, fx: ix, fz: iz, small: true }
+    }
     if (l) {
       // just inside the doorway one came through, a little further in for a large room
       const c = (l.o.a + l.o.b) / 2
       const n = l.side
       const [dx, dz] = l.o.axis === 'x' ? [0, n] : [n, 0]
       const [ox0, oz0] = l.o.axis === 'x' ? [c, l.o.at] : [l.o.at, c]
-      const deep = small(r) ? [0.45, 0.6, 0.3] : [Math.min(1.6, 0.35 * Math.hypot(fx - ox0, fz - oz0) + 0.6), 0.9, 1.3, 0.6]
+      const deep = small(r) ? [0.45, 0.6, 0.3] : [Math.min(1.6, 0.35 * Math.hypot(fx - ox0, fz - oz0) + 0.6), 0.9, 1.3, 2, 0.6]
       for (const d of deep)
-        for (const side of [0, 0.25, -0.25, 0.5, -0.5]) {
+        for (const side of [0, 0.25, -0.25, 0.5, -0.5, 0.85, -0.85]) {
           const x = ox0 + dx * d + (l.o.axis === 'x' ? side : 0)
           const z = oz0 + dz * d + (l.o.axis === 'x' ? 0 : side)
           tries.push([x, z])
@@ -196,8 +211,8 @@ export function planWalk(model, footprints, opts = {}) {
     }
     tries.push([(cx + fx) / 2, (cz + fz) / 2], [cx, cz])
     // the first place that is clear and sees the room openly; then the best of the rest
-    for (const lim of [0.15, 0.3])
-      for (const [x, z] of tries) if (free(x, z, lim < 0.2 ? 0.55 : 0.35) && sees(x, z, fx, fz) && blocked(x, z, fx, fz) < lim) return { room: r, x, z, fx, fz, small: small(r) }
+    for (const [lim, leaf, room] of [[0.1, 0.55, 0.5], [0.22, 0.5, 0.4], [0.35, 0.35, 0.3], [0.5, 0.2, 0.2], [2, 0, 0.12]])
+      for (const [x, z] of tries) if (free(x, z, leaf, room) && sees(x, z, fx, fz) && blocked(x, z, fx, fz) < lim) return { room: r, x, z, fx, fz, small: small(r) }
     // somewhere free with a view, as close to the middle as possible
     let best = null
     for (let z = r.rect[1] + 0.3; z < r.rect[3] - 0.2; z += RES * 2)
@@ -206,10 +221,39 @@ export function planWalk(model, footprints, opts = {}) {
         const score = -Math.hypot(x - cx, z - cz) - blocked(x, z, fx, fz) * 3
         if (!best || score > best.score) best = { x, z, score }
       }
-    return best && { room: r, x: best.x, z: best.z, fx, fz, small: small(r) }
+    // a room filled by its furniture: stand in the doorway, just outside, and look in across it
+    if (e && (!best || best.score < -2.5)) {
+      const c = (e.o.a + e.o.b) / 2
+      for (const d of [0.35, 0.6, 0.15]) {
+        const [x, z] = e.o.axis === 'x' ? [c, e.o.at - e.side * d] : [e.o.at - e.side * d, c]
+        if (clear(cell(x, z)) >= 0.18 && toLeaf(x, z) > 0.3) return { room: r, x, z, fx, fz, small: false }
+      }
+    }
+    if (best) return { room: r, x: best.x, z: best.z, fx, fz, small: small(r) }
+    // the doorway itself, as a last resort: one can always look into a room from its door
+    if (e) {
+      const c = (e.o.a + e.o.b) / 2
+      const [x, z] = e.o.axis === 'x' ? [c, e.o.at + e.side * 0.1] : [e.o.at + e.side * 0.1, c]
+      return { room: r, x, z, fx, fz, small: true }
+    }
+    return { room: r, x: cx, z: cz, fx, fz, small: small(r) }
   }
   // arriving up the stairs, the landing is passed through rather than toured
-  const visit = order.filter((r) => !(opts.from && r.type === 'stairs')).slice(0, order.length > 40 ? 18 : 16).map(spotOf).filter(Boolean)
+  /** The far side of a large room from where one first stood: the corners the first look could not reach. */
+  const farSide = (s) => {
+    let best = null
+    const r = s.room
+    for (let z = r.rect[1] + 0.4; z < r.rect[3] - 0.3; z += RES * 2)
+      for (let x = r.rect[0] + 0.4; x < r.rect[2] - 0.3; x += RES * 2) {
+        if (!inRoom(r, x, z) || clear(cell(x, z)) < 0.35 || toLeaf(x, z) < 0.4 || !sees(x, z, s.x, s.z)) continue
+        const d = Math.hypot(x - s.x, z - s.z)
+        if (d < 2.4) continue
+        const score = d - blocked(x, z, s.x, s.z) * 3
+        if (!best || score > best.score) best = { x, z, score }
+      }
+    return best
+  }
+  const visit = order.filter((r) => !(opts.from && r.type === 'stairs')).slice(0, 40).map(spotOf).filter(Boolean)
   if (!visit.length && !opts.to) return null
 
   const path = (from, to) => astar(from, to, nx, nz, dist, RES)
@@ -249,7 +293,17 @@ export function planWalk(model, footprints, opts = {}) {
   let look = [inside[0], inside[1]]
   for (const s of visit) {
     wide = 0
-    const pts = path(cell(...here), cell(s.x, s.z))
+    let pts = path(cell(...here), cell(s.x, s.z))
+    if (!pts) {
+      // furniture closed every way round: go straight through the doorway into the room
+      const e = enter.get(s.room.id)
+      if (e) {
+        const c = (e.o.a + e.o.b) / 2
+        const before = e.o.axis === 'x' ? [c, e.o.at - e.side * 0.5] : [e.o.at - e.side * 0.5, c]
+        const into = path(cell(...here), cell(...before))
+        pts = [...(into || [cell(...before)]), cell(e.o.axis === 'x' ? c : e.o.at, e.o.axis === 'x' ? e.o.at : c)]
+      }
+    }
     if (pts) {
       const line = resample([here, ...pts.map(pos), [s.x, s.z]], 0.12)
       const L = line.length
@@ -271,13 +325,35 @@ export function planWalk(model, footprints, opts = {}) {
     wide = s.small ? 1 : 0
     const base = Math.atan2(s.fz - s.z, s.fx - s.x)
     const r = Math.max(2.4, Math.hypot(s.fx - s.x, s.fz - s.z))
-    const swing = s.small ? 0.22 : s.room.area > 18 ? 0.55 : 0.4
-    const n = s.small ? 16 : s.room.area > 18 ? 34 : 26
+    const swing = s.small ? 0.5 : s.room.area > 18 ? 1.05 : 0.85
+    const n = s.small ? 22 : s.room.area > 18 ? 46 : 36
     for (let i = 0; i < n; i++) {
       const a = base + Math.sin((i / (n - 1)) * Math.PI * 2) * swing
       push(s.x, EYE, s.z, s.x + Math.cos(a) * r, 1.1, s.z + Math.sin(a) * r, s.room.id, i === 0 ? s.room.id : undefined)
     }
     here = [s.x, s.z]
+    const back = !s.small && s.room.area > 13 && farSide(s)
+    if (back) {
+      const pts2 = path(cell(...here), cell(back.x, back.z))
+      if (pts2) {
+        const line = resample([here, ...pts2.map(pos), [back.x, back.z]], 0.12)
+        const L = line.length
+        line.forEach(([x, z], i) => {
+          const last = P[P.length - 1]
+          const was = Math.atan2(last.lz - last.z, last.lx - last.x)
+          const toBack = Math.atan2(s.z - z, s.x - x)
+          const k = ease(Math.min(1, i / Math.max(1, L - 1)))
+          const ang = turn(was, toBack, k)
+          push(x, EYE, z, x + Math.cos(ang) * 2.4, 1.15, z + Math.sin(ang) * 2.4, s.room.id)
+        })
+        const b0 = Math.atan2(s.z - back.z, s.x - back.x)
+        for (let i = 0; i < 30; i++) {
+          const a = b0 + Math.sin((i / 29) * Math.PI * 2) * 0.9
+          push(back.x, EYE, back.z, back.x + Math.cos(a) * 2.4, 1.1, back.z + Math.sin(a) * 2.4, s.room.id)
+        }
+        here = [back.x, back.z]
+      }
+    }
     look = [s.fx, s.fz]
   }
   void look
